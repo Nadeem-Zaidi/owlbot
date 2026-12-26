@@ -104,8 +104,9 @@ export class AgentService {
     // ── catalog ──
     // Models an agent can use: the server's, plus the user's own keys.
     async catalog(email?: string, userId?: string) {
-        const providers = this.deps.registry && userId
-            ? (await this.deps.registry.listFor(userId)).providers.map((p) => ({
+        const listed = this.deps.registry && userId ? await this.deps.registry.listFor(userId) : null;
+        const providers = listed
+            ? listed.providers.map((p) => ({
                 id: p.id, label: p.label, byok: p.byok, defaultModel: p.defaultModel, models: p.models.map((m) => m.id),
             }))
             : [...this.deps.providers.entries()].map(([id, llm]) => ({
@@ -121,7 +122,11 @@ export class AgentService {
             localCommands: { canUse: isOwner(email) && !!this.deps.localCommandTool },
             email: { enabled: !!this.deps.email?.enabled, maxRecipients: MAX_RECIPIENTS, accountEmail: email ?? null },
             providers,
-            defaultProvider: this.deps.defaultProvider,
+            // "Default" on an agent means the default of whoever runs it
+            // (their model-source preference); this is the viewer's.
+            defaultProvider: listed ? listed.defaultProvider : this.deps.defaultProvider,
+            defaultProblem: listed?.defaultProblem ?? null,
+            preference: listed?.preference ?? null,
         };
     }
 
@@ -675,9 +680,10 @@ export class AgentService {
     }
 
     // ── running ──
-    // The provider/model an agent uses (falls back to the server default).
-    // A provider/key that disappeared (e.g. the user deleted their key) falls
-    // back to the server default instead of breaking the agent.
+    // The provider/model an agent uses. No provider = the runner's default
+    // (their model-source preference). A provider/key that disappeared (e.g.
+    // the user deleted their key) falls back to that default — for someone
+    // on their own keys, another own key or an error, never the app's models.
     // `forUserId`: who is chatting. A workspace agent runs as (and is billed
     // to) that person; a personal agent as its creator.
     async resolveLLM(agent: AgentRow, forUserId?: string): Promise<{ llm: ILLM; model: string }> {

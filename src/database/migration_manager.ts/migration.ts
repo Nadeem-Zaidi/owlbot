@@ -1273,6 +1273,123 @@ export const migration_20261025100000: Migration = {
   ]
 };
 
+export const migration_20261219100000: Migration = {
+  version: "20261219100000",
+  description: "Custom apps: user-written pages opened at /<slug>, connected to an agent or Agent Studio project",
+  up: [
+    `CREATE TABLE IF NOT EXISTS custom_apps (
+      id           TEXT PRIMARY KEY,
+      user_id      TEXT NOT NULL,
+      slug         TEXT NOT NULL UNIQUE,
+      name         TEXT NOT NULL,
+      description  TEXT NOT NULL DEFAULT '',
+      target_type  TEXT NOT NULL CHECK (target_type IN ('agent', 'studio')),
+      target_id    TEXT NOT NULL,
+      html         TEXT NOT NULL DEFAULT '',
+      css          TEXT NOT NULL DEFAULT '',
+      js           TEXT NOT NULL DEFAULT '',
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_custom_apps_user ON custom_apps(user_id, updated_at DESC)`,
+  ],
+  down: [
+    `DROP TABLE IF EXISTS custom_apps`,
+  ]
+};
+
+export const migration_20261220100000: Migration = {
+  version: "20261220100000",
+  description: "Custom apps written in React",
+  up: [
+    `ALTER TABLE custom_apps ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'html' CHECK (kind IN ('html', 'react'))`,
+  ],
+  down: [
+    `ALTER TABLE custom_apps DROP COLUMN IF EXISTS kind`,
+  ]
+};
+
+export const migration_20261226100000: Migration = {
+  version: "20261226100000",
+  description: "Provider agents: DeepSeek (run here, with a per-chat file workspace) and agents imported from the provider's console",
+  up: [
+    `ALTER TABLE native_agents DROP CONSTRAINT IF EXISTS native_agents_provider_check`,
+    `ALTER TABLE native_agents ADD CONSTRAINT native_agents_provider_check CHECK (provider IN ('anthropic', 'openai', 'deepseek'))`,
+    `ALTER TABLE user_settings DROP CONSTRAINT IF EXISTS user_settings_native_provider_check`,
+    `ALTER TABLE user_settings ADD CONSTRAINT user_settings_native_provider_check CHECK (native_provider IN ('anthropic', 'openai', 'deepseek'))`,
+    // Imported: made in the provider's console; Owl Bot links to it and never changes or deletes it there.
+    `ALTER TABLE native_agents ADD COLUMN IF NOT EXISTS imported BOOLEAN NOT NULL DEFAULT false`,
+    `CREATE TABLE IF NOT EXISTS native_session_files (
+      session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      path        TEXT NOT NULL,
+      content     TEXT NOT NULL,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (session_id, path)
+    )`,
+  ],
+  down: [
+    `DROP TABLE IF EXISTS native_session_files`,
+    `ALTER TABLE native_agents DROP COLUMN IF EXISTS imported`,
+    `DELETE FROM native_agents WHERE provider = 'deepseek'`,
+    `UPDATE user_settings SET native_provider = NULL WHERE native_provider = 'deepseek'`,
+    `ALTER TABLE native_agents DROP CONSTRAINT IF EXISTS native_agents_provider_check`,
+    `ALTER TABLE native_agents ADD CONSTRAINT native_agents_provider_check CHECK (provider IN ('anthropic', 'openai'))`,
+    `ALTER TABLE user_settings DROP CONSTRAINT IF EXISTS user_settings_native_provider_check`,
+    `ALTER TABLE user_settings ADD CONSTRAINT user_settings_native_provider_check CHECK (native_provider IN ('anthropic', 'openai'))`,
+  ]
+};
+
+export const migration_20261227100000: Migration = {
+  version: "20261227100000",
+  description: "Model source preference (app plan, credits or own keys) and provider agents on the user's own key",
+  up: [
+    // NULL = not chosen yet: the app asks once, then uses the choice everywhere.
+    `ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS model_source TEXT CHECK (model_source IN ('platform', 'credits', 'byok'))`,
+    // "preferred": own keys by default, app models still pickable; "only": never app models.
+    `ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS byok_mode TEXT NOT NULL DEFAULT 'preferred' CHECK (byok_mode IN ('preferred', 'only'))`,
+    // Which own key is the default (NULL = the first enabled key). No foreign key:
+    // a deleted key must surface as an error, never turn into app usage.
+    `ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS default_key_id TEXT`,
+    `ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS model_source_set_at TIMESTAMPTZ`,
+    // Provider agents: NULL = the server's provider account, else the user's key.
+    `ALTER TABLE native_agents ADD COLUMN IF NOT EXISTS key_id TEXT`,
+  ],
+  down: [
+    `ALTER TABLE native_agents DROP COLUMN IF EXISTS key_id`,
+    `ALTER TABLE user_settings DROP COLUMN IF EXISTS model_source_set_at`,
+    `ALTER TABLE user_settings DROP COLUMN IF EXISTS default_key_id`,
+    `ALTER TABLE user_settings DROP COLUMN IF EXISTS byok_mode`,
+    `ALTER TABLE user_settings DROP COLUMN IF EXISTS model_source`,
+  ]
+};
+
+export const migration_20261228100000: Migration = {
+  version: "20261228100000",
+  description: "Generated files can be any file a provider agent made in its sandbox",
+  up: [
+    `ALTER TABLE generated_files DROP CONSTRAINT IF EXISTS generated_files_kind_check`,
+    `ALTER TABLE generated_files ADD CONSTRAINT generated_files_kind_check CHECK (kind IN ('word', 'excel', 'file'))`,
+  ],
+  down: [
+    `DELETE FROM generated_files WHERE kind = 'file'`,
+    `ALTER TABLE generated_files DROP CONSTRAINT IF EXISTS generated_files_kind_check`,
+    `ALTER TABLE generated_files ADD CONSTRAINT generated_files_kind_check CHECK (kind IN ('word', 'excel'))`,
+  ]
+};
+
+export const migration_20261229100000: Migration = {
+  version: "20261229100000",
+  description: "SDK conversations remember which API key started them (history by app)",
+  up: [
+    `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS api_key_id TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_api_history ON sessions(userid, updated_at DESC, id DESC) WHERE source = 'api'`,
+  ],
+  down: [
+    `DROP INDEX IF EXISTS idx_sessions_api_history`,
+    `ALTER TABLE sessions DROP COLUMN IF EXISTS api_key_id`,
+  ]
+};
+
 export const migrations: Migration[] = [
 
   migration_20260607120000,
@@ -1307,5 +1424,11 @@ export const migrations: Migration[] = [
   migration_20261022100000,
   migration_20261023100000,
   migration_20261024100000,
-  migration_20261025100000
+  migration_20261025100000,
+  migration_20261219100000,
+  migration_20261220100000,
+  migration_20261226100000,
+  migration_20261227100000,
+  migration_20261228100000,
+  migration_20261229100000
 ];

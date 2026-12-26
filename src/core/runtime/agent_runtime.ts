@@ -18,7 +18,7 @@ import { CollectedReply, RunChannel, RunRequest, RunTarget } from "./types";
 
 export type AgentRuntimeDeps = {
     messageService: MessageService;
-    providers: Map<LLMProvider, ILLM>;
+    providers: Map<LLMProvider, ILLM>;  //LLMProvider = "openai" | "anthropic" | "deepseek" | "gemini" | "ollama" | "gemma";
     defaultProvider: LLMProvider;
     // Server providers + users' own keys (BYOK). Without it, only `providers`.
     registry?: ModelRegistry;
@@ -112,6 +112,7 @@ export class AgentRuntime {
             });
             if (native && "blocked" in native) return native;
             if (native) {
+                if (req.extraTools?.length) return { blocked: "Provider agents can't use your own tools yet: their tools run at the provider. Use one of your Owl Bot agents or a model instead." };
                 // Approval prompts need someone watching the web app.
                 const interactive = req.channel === "web";
                 return {
@@ -126,6 +127,7 @@ export class AgentRuntime {
         if (this.deps.agents) {
             const agent = await this.deps.agents.agentForSession(sessionId, userId, req.agentId);
             if (agent) {
+                // Model errors (e.g. "no own key is turned on") carry their status (4xx).
                 const { llm, model } = await this.deps.agents.resolveLLM(agent, userId);
                 // Local commands: a live chat in the desktop app, on the owner's own
                 // personal agent, by an app owner (OWNER_EMAILS) — never otherwise.
@@ -134,6 +136,8 @@ export class AgentRuntime {
                 // Packs on the agent, plus any the user turned on in this chat.
                 run.toolPacks = [...new Set([...(run.toolPacks ?? []), ...(req.toolPacks ?? [])])];
                 run.systemPrompt = [run.systemPrompt, modelIdentity(llm, model)].filter(Boolean).join("\n\n");
+                if (req.extraTools?.length) run.extraTools = req.extraTools;
+                if (req.limits) run.limits = { ...run.limits, ...req.limits };
                 return { kind: "agent", llm, model, run, agentId: agent.id };
             }
         }
@@ -141,7 +145,7 @@ export class AgentRuntime {
         const { llm, model } = await this.resolveChatModel(req);
         return {
             kind: "chat", llm, model,
-            run: { systemPrompt: `You are Owl Bot, the assistant in the Owl Bot app.\n\n${modelIdentity(llm, model)}`, ...(req.kbScope ? { kbScope: req.kbScope } : {}), toolPacks: req.toolPacks ?? [] },
+            run: { systemPrompt: [`You are Owl Bot, the assistant in the Owl Bot app.\n\n${modelIdentity(llm, model)}`, req.instructions].filter(Boolean).join("\n\n"), ...(req.kbScope ? { kbScope: req.kbScope } : {}), toolPacks: req.toolPacks ?? [], ...(req.extraTools?.length ? { extraTools: req.extraTools } : {}), ...(req.limits ? { limits: req.limits } : {}) },
         };
     }
 

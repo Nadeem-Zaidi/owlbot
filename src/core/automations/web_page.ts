@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { assertPublicUrl } from "../../service/agents/url_guard";
+import { assertPublicUrl, publicFetch } from "../../service/agents/url_guard";
 
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -15,7 +15,7 @@ export async function fetchPageText(rawUrl: string): Promise<{ url: string; text
     for (let hop = 0; ; hop++) {
         let res: Response;
         try {
-            res = await fetch(url, {
+            res = await publicFetch(url, {
                 redirect: "manual",
                 signal: AbortSignal.timeout(TIMEOUT_MS),
                 headers: { "user-agent": "Mozilla/5.0 (compatible; OwlBot-Watcher/1.0)", accept: "text/html,text/plain,application/json;q=0.9,*/*;q=0.5" },

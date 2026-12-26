@@ -16,6 +16,7 @@ import { BillingService } from "../service/billing/billing_service";
 import { ModelRegistry } from "../service/model_registry";
 import { AgentRuntime } from "../core/runtime";
 import { DOCUMENTS_PACK } from "../core/documents/document_tools";
+import { createContainerFileHandler } from "../core/code_interpreter/container_files";
 dotenv.config();
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY ?? "";
 const MAX_PINNED = 50;
@@ -112,7 +113,7 @@ export class ChatMessages extends BaseRouter<MessageService> {
             const isSessionValid: boolean = await this.service.isSessionValid(sessionId as string, req.user!.sub);
             if (!isSessionValid) throw new SessionValidationError();
 
-            const sessions = await this.service.loadMessages(sessionId as string);
+            const sessions = await this.service.loadMessages(sessionId as string, req.user!.sub);
             return res.status(200).json(sessions);
         }));
         this.router.post("/new_session", this.asyncHandler(async (req, res) => {
@@ -269,72 +270,13 @@ export class ChatMessages extends BaseRouter<MessageService> {
             res.end();
         }));
 
-        // Proxies a file the code interpreter wrote inside its ephemeral
-        // container back to the client. This has to go through the server —
-        // the container file endpoints need the OpenAI API key, which must
-        // never reach the browser. See:
-        // https://developers.openai.com/api/docs/guides/tools-code-interpreter
-        this.router.get("/code_interpreter/files/:containerId/:fileId", this.asyncHandler(async (req, res) => {
-            // Express types route params as `string | string[]` (a route can
-            // repeat a param segment), even though :containerId/:fileId here
-            // only ever produce a single string each. Normalizing with
-            // String() (rather than destructuring req.params directly) is
-            // what tsc actually needs to allow encodeURIComponent(filename)
-            // and filename.replace(...) below — this was failing the build
-            // once it got far enough to type-check this file.
-            const containerId = req.params.containerId ? String(req.params.containerId) : "";
-            const fileId = req.params.fileId ? String(req.params.fileId) : "";
-            if (!containerId || !fileId) {
-                return res.status(400).json({ message: "containerId and fileId are required" });
-            }
-
-            // The container file content endpoint returns raw bytes with no
-            // filename, so fetch metadata first purely for a human-readable
-            // Content-Disposition. Best-effort only — if this fails (e.g. the
-            // container already expired) we still try the content fetch below
-            // and let its own error surface to the client.
-            let filename = fileId;
-            try {
-                const metaRes = await fetch(`https://api.openai.com/v1/containers/${containerId}/files/${fileId}`, {
-                    headers: { Authorization: `Bearer ${OPENAI_API_KEY}` },
-                });
-                if (metaRes.ok) {
-                    const meta: any = await metaRes.json();
-                    if (meta?.path) filename = String(meta.path).split("/").pop() ?? filename;
-                }
-            } catch {
-                // best-effort — fall through with the file_id as the filename
-            }
-
-            const contentRes = await fetch(`https://api.openai.com/v1/containers/${containerId}/files/${fileId}/content`, {
-                headers: { Authorization: `Bearer ${OPENAI_API_KEY}` },
-            });
-
-            if (!contentRes.ok || !contentRes.body) {
-                const notFound = contentRes.status === 404;
-                return res.status(notFound ? 404 : 502).json({
-                    message: notFound
-                        ? "This file is no longer available — code interpreter containers expire after 20 minutes of inactivity."
-                        : "Failed to fetch the file from OpenAI.",
-                });
-            }
-
-            res.setHeader("Content-Type", contentRes.headers.get("content-type") ?? "application/octet-stream");
-            res.setHeader("X-File-Name", encodeURIComponent(filename));
-            res.setHeader("Content-Disposition", `inline; filename="${filename.replace(/"/g, "")}"`);
-
-            const reader = contentRes.body.getReader();
-            req.on("close", () => { reader.cancel().catch(() => {}); });
-            try {
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    res.write(Buffer.from(value));
-                }
-            } finally {
-                res.end();
-            }
-        }));
+        // Proxies a file the code interpreter wrote inside its container (the
+        // OpenAI key must never reach the browser). Ids are validated and the
+        // container must be in one of this user's chats: see container_files.ts.
+        this.router.get("/code_interpreter/files/:containerId/:fileId", this.asyncHandler(createContainerFileHandler({
+            apiKey: OPENAI_API_KEY,
+            ownsContainer: (userId, containerId) => this.service.ownsContainer(userId, containerId),
+        })));
 
     }
 

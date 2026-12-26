@@ -7,7 +7,9 @@ const h = (fn: Handler) => (req: Request, res: Response, _next: NextFunction) =>
     fn(req, res).catch((err: any) => {
         const status = Number(err?.status ?? err?.statusCode) || 500;
         if (status >= 500) console.error("[documents] request failed:", err);
-        if (!res.headersSent) res.status(status).json({ message: status >= 500 ? "Something went wrong" : err?.message ?? "Request failed" });
+        // 5xx messages stay hidden unless the error says it's safe to show (expose).
+        const message = status < 500 || err?.expose ? err?.message ?? "Request failed" : "Something went wrong";
+        if (!res.headersSent) res.status(status).json({ message });
     });
 };
 
@@ -46,6 +48,8 @@ export function createDocumentRouter(docs: DocumentService): Router {
         res.setHeader("Content-Disposition", disposition(f.filename));
         res.setHeader("X-File-Name", encodeURIComponent(f.filename));
         res.setHeader("Cache-Control", "private, no-store");
+        // Agent-made files can be anything: never let the browser sniff one into a page.
+        res.setHeader("X-Content-Type-Options", "nosniff");
         res.send(f.buffer);
     }));
     return r;

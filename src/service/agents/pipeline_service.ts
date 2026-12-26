@@ -104,6 +104,7 @@ export class PipelineService {
             const steps = flow.nodes.flatMap((n) =>
                 n.type === "agent" ? [{ kind: n.agent_kind, agent_id: n.agent_id, instruction: n.instruction }]
                 : n.type === "parallel" ? n.branches.map((b) => ({ kind: b.agent_kind, agent_id: b.agent_id, instruction: b.instruction }))
+                : n.type === "review" ? [{ kind: n.writer.agent_kind, agent_id: n.writer.agent_id, instruction: n.writer.instruction }, { kind: n.reviewer.agent_kind, agent_id: n.reviewer.agent_id, instruction: n.reviewer.criteria }]
                 : []);
             return { name, description, steps, flow };
         }
@@ -159,6 +160,7 @@ export class PipelineService {
         const uses = flow.nodes.flatMap((n) =>
             n.type === "agent" ? [{ name: n.label ?? n.id, kind: n.agent_kind, id: n.agent_id }]
             : n.type === "parallel" ? n.branches.map((b) => ({ name: `${n.label ?? n.id} → ${b.label}`, kind: b.agent_kind, id: b.agent_id }))
+            : n.type === "review" ? [{ name: `${n.label ?? n.id} → writer`, kind: n.writer.agent_kind, id: n.writer.agent_id }, { name: `${n.label ?? n.id} → reviewer`, kind: n.reviewer.agent_kind, id: n.reviewer.agent_id }]
             : []);
         for (const u of uses) {
             if (u.kind !== "native") continue;

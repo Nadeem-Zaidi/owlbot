@@ -299,6 +299,11 @@ export class MarketplaceService {
         return this.repo.keyByHash(sha256(token));
     }
 
+    // Marks a key as used now (SDK calls, which aren't charged per key).
+    async touchKey(id: string): Promise<void> {
+        await this.repo.addKeyUsage(id, 0);
+    }
+
     keyLimitReached(key: ApiKeyRow): boolean {
         return key.limit_nanos !== null && Number(key.usage_nanos) >= Number(key.limit_nanos);
     }

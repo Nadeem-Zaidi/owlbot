@@ -45,6 +45,20 @@ export function webhookRateLimit(): RequestHandler {
     });
 }
 
+// Runs started by a custom app's page (each one costs model calls, and the
+// page's own code decides when to start them).
+export function appRunRateLimit(): RequestHandler {
+    return rateLimit({
+        windowMs: 60_000,
+        limit: num("APP_RUNS_PER_MINUTE", 20),
+        keyGenerator: keyFor,
+        standardHeaders: "draft-8",
+        legacyHeaders: false,
+        store: store("apprun"),
+        message: { message: "This app is running too often — wait a minute and try again." },
+    });
+}
+
 // Opening / accepting workspace invite links: slows down token guessing
 // (on top of 24-byte random tokens), per account, shared across servers.
 export function workspaceJoinRateLimit(): RequestHandler {

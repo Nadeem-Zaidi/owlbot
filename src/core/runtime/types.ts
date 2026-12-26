@@ -1,5 +1,7 @@
 import { ChatRunOptions, ILLM } from "../../interfaces/illm";
 import { LLMMessage } from "../../types/llm_message";
+import type { ToolDefinition } from "../../types/type";
+import type { RunLimits } from "../../llms/tool_loop_guard";
 
 // Where a turn came from. Every surface (web app, WhatsApp, schedules, …)
 // runs turns through the same AgentRuntime; the channel only changes small
@@ -29,6 +31,12 @@ export type RunRequest = {
     localCommands?: { email: string | null; platform: string };
     // Opt-in tool packs the user turned on in this chat ("documents").
     toolPacks?: string[];
+    // Extra instructions for a plain chat turn (SDK callers); agents use their own.
+    instructions?: string;
+    // Tools that run on the SDK caller's machine (core/client_tools). Not for provider agents.
+    extraTools?: ToolDefinition[];
+    // The caller's budget for this answer (SDK), replacing the default / the agent's own.
+    limits?: RunLimits;
 };
 
 // What a session's turn runs on, after resolving its agent and model.

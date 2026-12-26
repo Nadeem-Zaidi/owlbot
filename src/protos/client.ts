@@ -110,12 +110,23 @@ export function buildDocument(kind: "word" | "excel", spec: unknown, style: unkn
             { spec_json: JSON.stringify(spec ?? {}), style_json: JSON.stringify(style ?? {}), logo: logo ?? Buffer.alloc(0) },
             { deadline: Date.now() + 60_000 },
             (err: grpc.ServiceError | null, response: any) => {
-                if (err) return reject(new Error(`The document service isn't reachable (${err.code === grpc.status.UNAVAILABLE ? "is the Python service running?" : err.details || err.message})`));
+                if (err) return reject(serviceError(err, "The file couldn't be made."));
                 if (!response.ok) return reject(new DocumentSpecError(response.error || "The document couldn't be built"));
                 resolve(Buffer.from(response.content));
             }
         );
     });
+}
+
+// Shown to the user as is (`expose`), so the reason isn't hidden behind
+// "Something went wrong".
+function serviceError(err: grpc.ServiceError, whenDown: string): Error & { status: number; expose: true } {
+    const e = new Error(err.code === grpc.status.UNAVAILABLE
+        ? `${whenDown} The document service isn't running: start the Python service (python_prac/owlbot).`
+        : `The document service failed: ${err.details || err.message}`) as Error & { status: number; expose: true };
+    e.status = 503;
+    e.expose = true;
+    return e;
 }
 
 // The viewer's preview of a generated file: JSON bytes — {kind:"word", html} or {kind:"excel", sheets}.
@@ -125,7 +136,7 @@ export function previewDocument(kind: "word" | "excel", content: Buffer): Promis
             { kind, content },
             { deadline: Date.now() + 60_000 },
             (err: grpc.ServiceError | null, response: any) => {
-                if (err) return reject(new Error(`The document service isn't reachable (${err.code === grpc.status.UNAVAILABLE ? "is the Python service running?" : err.details || err.message})`));
+                if (err) return reject(serviceError(err, "No preview right now. Download the file instead."));
                 if (!response.ok) return reject(new DocumentSpecError(response.error || "The preview couldn't be made"));
                 resolve(Buffer.from(response.content));
             }

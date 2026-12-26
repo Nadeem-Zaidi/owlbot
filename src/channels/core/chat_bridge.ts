@@ -348,8 +348,8 @@ export class ChatBridge {
     // The chat's saved model choice, resolved (for the ✓ in /model).
     private async pickModel(link: ChannelLink): Promise<{ provider: string; model: string }> {
         if (this.deps.registry) {
-            const r = await this.deps.registry.resolve(link.userId, link.provider, link.model);
-            return { provider: r.provider, model: r.model };
+            const r = await this.deps.registry.resolve(link.userId, link.provider, link.model).catch(() => null);
+            return { provider: r?.provider ?? "", model: r?.model ?? "" };
         }
         const preferred = link.provider as LLMProvider | null;
         const provider = preferred && this.deps.providers.has(preferred) ? preferred : this.deps.defaultProvider;
@@ -405,6 +405,12 @@ export class ChatBridge {
                 provider: link.provider,
                 model: link.model,
             }, controller.signal);
+        } catch (err) {
+            // e.g. "you chose your own API keys, but none is turned on" — say so.
+            // Errors with a 4xx status are meant for the user; others go on up.
+            const status = Number((err as any)?.status ?? (err as any)?.statusCode);
+            if (status >= 400 && status < 500 && err instanceof Error) return this.reply(chatId, `⚠️ ${err.message}`);
+            throw err;
         } finally {
             clearTimeout(timeout);
             clearInterval(typing);

@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { IDatabaseAdapter } from "../database/idatabaseadapter";
 import { AgentCodeFunctionRow, AgentFunctionRow, CodeFunctionInput, FunctionInput } from "./agent_repository";
 
-export type NativeProvider = "anthropic" | "openai";
+export type NativeProvider = "anthropic" | "openai" | "deepseek";
 
 export type NativeMcpServer = { name: string; url: string };
 
 // Our copy of an agent that lives in Claude Managed Agents or the OpenAI
-// Agents API. remote_agent_id points at the provider's object.
+// Agents API (remote_agent_id points at the provider's object), or a
+// DeepSeek agent, which runs in this server's loop (remote_agent_id is a
+// local placeholder).
 export interface NativeAgentRow {
     id: string;
     user_id: string;
@@ -24,6 +26,13 @@ export interface NativeAgentRow {
     knowledge_base: boolean;
     browser: boolean;          // OpenAI computer use (hosted browser)
     mcp_servers: NativeMcpServer[];
+    // Made in the provider's console and linked here: never changed or
+    // deleted on the provider's side by Owl Bot.
+    imported: boolean;
+    // The user's own API key (user_llm_keys.id) the agent runs on; null = the
+    // server's provider account. A removed key is an error, never a switch
+    // to the server's account.
+    key_id: string | null;
     created_at: Date;
     updated_at: Date;
 }
@@ -49,14 +58,23 @@ export class NativeAgentRepository {
         return rows[0] ?? null;
     }
 
-    async create(userId: string, a: NativeAgentInput, remoteId: string, remoteVersion: number | null): Promise<NativeAgentRow> {
+    async create(userId: string, a: NativeAgentInput, remoteId: string, remoteVersion: number | null, imported = false, keyId: string | null = null): Promise<NativeAgentRow> {
         const { rows } = await this.db.query<NativeAgentRow>(
-            `INSERT INTO native_agents (id, user_id, provider, remote_agent_id, remote_version, name, icon, description, instructions, model, web_search, code_sandbox, knowledge_base, mcp_servers, browser)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+            `INSERT INTO native_agents (id, user_id, provider, remote_agent_id, remote_version, name, icon, description, instructions, model, web_search, code_sandbox, knowledge_base, mcp_servers, browser, imported, key_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
             [randomUUID(), userId, a.provider, remoteId, remoteVersion, a.name, a.icon, a.description, a.instructions, a.model,
-                a.web_search, a.code_sandbox, a.knowledge_base, JSON.stringify(a.mcp_servers), a.browser]
+                a.web_search, a.code_sandbox, a.knowledge_base, JSON.stringify(a.mcp_servers), a.browser, imported, keyId]
         );
         return rows[0];
+    }
+
+    // Whether this provider agent is already linked — by anyone, or (userId
+    // given) by that user.
+    async findByRemote(provider: NativeProvider, remoteId: string, userId?: string): Promise<NativeAgentRow | null> {
+        const { rows } = await this.db.query<NativeAgentRow>(
+            `SELECT * FROM native_agents WHERE provider = $1 AND remote_agent_id = $2 AND ($3::text IS NULL OR user_id = $3) LIMIT 1`,
+            [provider, remoteId, userId ?? null]);
+        return rows[0] ?? null;
     }
 
     async update(id: string, userId: string, a: Omit<NativeAgentInput, "provider">, remoteVersion: number | null): Promise<NativeAgentRow | null> {
@@ -66,6 +84,27 @@ export class NativeAgentRepository {
              WHERE id=$1 AND user_id=$2 RETURNING *`,
             [id, userId, a.name, a.icon, a.description, a.instructions, a.model, a.web_search, a.code_sandbox, a.knowledge_base,
                 JSON.stringify(a.mcp_servers), remoteVersion, a.browser]
+        );
+        return rows[0] ?? null;
+    }
+
+    // The agent now runs on another account (the server's or one of the
+    // user's keys) with a new provider copy. Its chats' provider sessions
+    // belonged to the old account, so they're forgotten: the next message in
+    // each chat starts a new one.
+    async moveAccount(id: string, userId: string, a: Omit<NativeAgentInput, "provider">, keyId: string | null, remoteId: string, remoteVersion: number | null): Promise<NativeAgentRow | null> {
+        // One statement, so the move and the forgotten sessions go together.
+        const { rows } = await this.db.query<NativeAgentRow>(
+            `WITH moved AS (
+                UPDATE native_agents SET name=$3, icon=$4, description=$5, instructions=$6, model=$7, web_search=$8, code_sandbox=$9,
+                       knowledge_base=$10, mcp_servers=$11, browser=$12, key_id=$13, remote_agent_id=$14, remote_version=$15, updated_at=now()
+                WHERE id=$1 AND user_id=$2 AND imported = false RETURNING *
+             ), cleared AS (
+                UPDATE sessions SET remote_session_id = NULL WHERE native_agent_id IN (SELECT id FROM moved)
+             )
+             SELECT * FROM moved`,
+            [id, userId, a.name, a.icon, a.description, a.instructions, a.model, a.web_search, a.code_sandbox, a.knowledge_base,
+                JSON.stringify(a.mcp_servers), a.browser, keyId, remoteId, remoteVersion]
         );
         return rows[0] ?? null;
     }
@@ -189,6 +228,45 @@ export class NativeAgentRepository {
         const { rows } = await this.db.query<{ remote_session_id: string }>(
             `SELECT remote_session_id FROM sessions WHERE native_agent_id = $1 AND remote_session_id IS NOT NULL`, [nativeAgentId]);
         return rows.map((r) => r.remote_session_id);
+    }
+
+    // ── a chat's file workspace (DeepSeek agents' file tools) ──
+    // Callers check ownership of the chat first; these only enforce limits.
+    async listFiles(sessionId: string): Promise<{ path: string; size: number; updated_at: Date }[]> {
+        const { rows } = await this.db.query<{ path: string; size: number; updated_at: Date }>(
+            `SELECT path, octet_length(content)::int AS size, updated_at FROM native_session_files WHERE session_id = $1 ORDER BY path`, [sessionId]);
+        return rows;
+    }
+
+    async readFile(sessionId: string, path: string): Promise<string | null> {
+        const { rows } = await this.db.query<{ content: string }>(
+            `SELECT content FROM native_session_files WHERE session_id = $1 AND path = $2`, [sessionId, path]);
+        return rows[0]?.content ?? null;
+    }
+
+    // Writes a file unless that would pass the chat's file count or size cap.
+    // Checked and written in one statement, so parallel writes can't both slip under.
+    async writeFile(sessionId: string, path: string, content: string, limits: { maxFiles: number; maxTotalBytes: number }): Promise<"ok" | "too_many_files" | "too_large"> {
+        const { rows } = await this.db.query<{ outcome: string }>(
+            `WITH others AS (
+               SELECT count(*)::int AS n, COALESCE(sum(octet_length(content)), 0)::bigint AS bytes
+               FROM native_session_files WHERE session_id = $1 AND path <> $2
+             ), ins AS (
+               INSERT INTO native_session_files (session_id, path, content)
+               SELECT $1, $2, $3 FROM others WHERE others.n < $4 AND others.bytes + octet_length($3) <= $5
+               ON CONFLICT (session_id, path) DO UPDATE SET content = EXCLUDED.content, updated_at = now()
+               RETURNING 1
+             )
+             SELECT CASE WHEN EXISTS (SELECT 1 FROM ins) THEN 'ok'
+                         WHEN (SELECT n FROM others) >= $4 THEN 'too_many_files'
+                         ELSE 'too_large' END AS outcome`,
+            [sessionId, path, content, limits.maxFiles, limits.maxTotalBytes]);
+        return (rows[0]?.outcome ?? "too_large") as "ok" | "too_many_files" | "too_large";
+    }
+
+    async deleteFile(sessionId: string, path: string): Promise<boolean> {
+        const r = await this.db.query(`DELETE FROM native_session_files WHERE session_id = $1 AND path = $2`, [sessionId, path]);
+        return r.rowCount > 0;
     }
 
     // ── shared provider objects (e.g. the one Claude environment) ──

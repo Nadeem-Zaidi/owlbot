@@ -1,6 +1,6 @@
 import { ChatRunOptions, ILLM, ToolSource } from "../interfaces/illm";
 import { ToolLoopGuard } from "./tool_loop_guard";
-import { runToolCalls, ToolCallRequest, withToolPacks } from "./tool_runner";
+import { runToolCalls, ToolCallRequest, withToolPacks, withExtraTools } from "./tool_runner";
 import { ContentPart, FileInput, ImageBase64Content, ImageUrlContent, LLMMessage, TextContent, Tool } from "../types/llm_message";
 import { LLMResponse } from "../types/llm_response";
 import { LLMConfig } from "../types/lmconfig";
@@ -10,7 +10,7 @@ import { MessageService } from "../service/message_service";
 import { contextEngine } from "../core/context";
 import { estimatedUsageIncrement, usageIncrement } from "./usage_tracking";
 import { TokenCounts } from "../repository/usage_repository";
-import { assertPublicUrl } from "../service/agents/url_guard";
+import { assertPublicUrl, publicFetch } from "../service/agents/url_guard";
 import { needsTitle } from "./title_policy";
 
 // Any service that speaks OpenAI's Chat Completions API: OpenRouter, Groq,
@@ -160,7 +160,7 @@ export class OpenAICompatibleProvider implements ILLM {
         { text: string; toolCalls: WireToolCall[]; finishReason: string | null; usage: TokenCounts | null; model: string | null; cost?: number }
     > {
         const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        const res = await fetch(`${this.baseUrl}/chat/completions`, {
+        const res = await publicFetch(`${this.baseUrl}/chat/completions`, {
             method: "POST",
             headers: this.headers(),
             body: JSON.stringify(body),
@@ -230,7 +230,7 @@ export class OpenAICompatibleProvider implements ILLM {
 
     async *chatStream(messages: LLMMessage[], userId: string, sessionId: string, _apiKey: string, signal: AbortSignal, model?: string, run?: ChatRunOptions): AsyncGenerator<LLMMessage, void, unknown> {
         const activeModel = model ?? this.config.model;
-        const toolset: ToolSource = withToolPacks(run?.tools ?? this.tools, run?.toolPacks);
+        const toolset: ToolSource = withToolPacks(withExtraTools(run?.tools ?? this.tools, run?.extraTools), run?.toolPacks);
 
         // Re-checked on every request: a hostname could start resolving to a
         // private address after the key was saved.
@@ -405,7 +405,7 @@ export class OpenAICompatibleProvider implements ILLM {
     // One-shot completion for the context engine's summaries. Uses the chat's
     // model: a user's key may only allow the models they listed.
     private async summarizeText(system: string, text: string, model: string): Promise<{ text: string; usage?: TokenCounts; model?: string }> {
-        const res = await fetch(`${this.baseUrl}/chat/completions`, {
+        const res = await publicFetch(`${this.baseUrl}/chat/completions`, {
             method: "POST",
             headers: this.headers(),
             body: JSON.stringify({ model, max_tokens: 1500, messages: [{ role: "system", content: system }, { role: "user", content: text }] }),
@@ -418,7 +418,7 @@ export class OpenAICompatibleProvider implements ILLM {
 
     private async generateTitle(transcript: string, model = this.config.model): Promise<{ title: string; usage?: TokenCounts }> {
         try {
-            const res = await fetch(`${this.baseUrl}/chat/completions`, {
+            const res = await publicFetch(`${this.baseUrl}/chat/completions`, {
                 method: "POST",
                 headers: this.headers(),
                 body: JSON.stringify({ model, max_tokens: 40, messages: [{ role: "system", content: TITLE_PROMPT }, { role: "user", content: transcript.slice(0, 4000) }] }),

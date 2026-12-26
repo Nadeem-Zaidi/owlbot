@@ -4,7 +4,8 @@ export type GeneratedFileRow = {
     id: string;
     user_id: string;
     session_id: string | null;
-    kind: "word" | "excel";
+    // "file": anything else, e.g. made by a provider agent in its sandbox.
+    kind: "word" | "excel" | "file";
     filename: string;
     mime: string;
     s3_key: string;

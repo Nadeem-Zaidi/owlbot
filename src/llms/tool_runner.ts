@@ -1,6 +1,6 @@
 import { ToolSource } from "../interfaces/illm";
 import { LLMMessage } from "../types/llm_message";
-import { ToolContext } from "../types/type";
+import { ToolContext, ToolDefinition } from "../types/type";
 
 // A quiet stream gets closed by proxies and browsers; while a tool runs for a
 // long time (a command waiting for approval, a helper agent) the chat gets a
@@ -36,6 +36,19 @@ export type ToolCallResult = { ok: true; value: unknown } | { ok: false; error: 
 
 // The tools a run may use: tools of an opt-in pack (e.g. Word & Excel) only
 // when the run turned that pack on. Hidden tools can't be called either.
+// `source` plus extra tools (an SDK caller's own), which replace a tool of the same name.
+export function withExtraTools(source: ToolSource, extra: ToolDefinition[] = []): ToolSource {
+    if (!extra.length) return source;
+    const byName = new Map(extra.map((t) => [t.name, t]));
+    return {
+        getAll: () => [...source.getAll().filter((t) => !byName.has(t.name)), ...extra],
+        executeTool: async (name, args, ctx) => {
+            const tool = byName.get(name);
+            return tool ? tool.execute(args, ctx) : source.executeTool(name, args, ctx);
+        },
+    };
+}
+
 export function withToolPacks(source: ToolSource, packs: string[] = []): ToolSource {
     const off = (t: { pack?: string }) => !!t.pack && !packs.includes(t.pack);
     if (!source.getAll().some(off)) return source;

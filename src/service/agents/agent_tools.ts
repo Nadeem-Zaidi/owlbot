@@ -7,7 +7,7 @@ import { ToolContext, ToolDefinition } from "../../types/type";
 import { KnowledgeBase } from "../knowledge_base";
 import { McpPool, normalizeCloudId } from "./mcp_pool";
 import { decryptSecret } from "./secrets";
-import { assertPublicUrl } from "./url_guard";
+import { assertPublicUrl, publicFetch } from "./url_guard";
 
 const HTTP_TIMEOUT_MS = 15_000;
 export const MAX_TOOL_OUTPUT_CHARS = 20_000;
@@ -146,7 +146,7 @@ export async function callHttpFunction(fn: Pick<AgentFunctionRow, "method" | "ur
     const started = Date.now();
     // redirect: "manual" — a redirect could point at a private address the
     // URL check above never saw.
-    const res = await fetch(url, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
+    const res = await publicFetch(url, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
     const raw = Buffer.from(await res.arrayBuffer()).subarray(0, MAX_RESPONSE_BYTES).toString("utf-8");
     let parsed: unknown = raw;
     try {

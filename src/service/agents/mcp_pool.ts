@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { McpToolInfo } from "../../repository/agent_repository";
-import { assertPublicUrl } from "./url_guard";
+import { assertPublicUrl, publicFetch } from "./url_guard";
 
 // Connects to remote MCP servers (Streamable HTTP, falling back to the older
 // SSE transport), discovers their tools and calls them. Only remote http(s)
@@ -45,13 +45,13 @@ export async function connectMcp(target: McpTarget): Promise<Client> {
     const requestInit = { headers: headers(target.token) };
     const client = new Client({ name: "owlbot", version: "1.0.0" });
     try {
-        await withTimeout(client.connect(new StreamableHTTPClientTransport(url, { requestInit })), CONNECT_TIMEOUT_MS, "Connecting");
+        await withTimeout(client.connect(new StreamableHTTPClientTransport(url, { requestInit, fetch: publicFetch })), CONNECT_TIMEOUT_MS, "Connecting");
         return client;
     } catch (streamErr) {
         // Older servers only speak SSE.
         const sseClient = new Client({ name: "owlbot", version: "1.0.0" });
         try {
-            await withTimeout(sseClient.connect(new SSEClientTransport(url, { requestInit })), CONNECT_TIMEOUT_MS, "Connecting");
+            await withTimeout(sseClient.connect(new SSEClientTransport(url, { requestInit, fetch: publicFetch })), CONNECT_TIMEOUT_MS, "Connecting");
             return sseClient;
         } catch {
             const msg = streamErr instanceof Error ? streamErr.message : String(streamErr);

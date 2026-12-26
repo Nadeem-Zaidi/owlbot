@@ -18,6 +18,13 @@ export const LIMIT_RANGES = {
     maxTokens: { min: 10_000, max: 5_000_000 },
 } as const;
 
+// What an SDK caller may ask for one answer (owlbot-code's long coding tasks).
+// Plan limits still apply: every model request goes through the usage gate.
+export const CALLER_LIMIT_RANGES = {
+    maxRounds: { min: 1, max: 200 },
+    maxMinutes: { min: 1, max: 180 },
+} as const;
+
 // Tool results that report an error without throwing (MCP servers often do).
 const ERROR_RESULT = /^\s*\{\s*"(error|isError)"\s*:\s*true\b|"isError"\s*:\s*true/;
 

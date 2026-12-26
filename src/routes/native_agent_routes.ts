@@ -24,6 +24,9 @@ export function createNativeAgentRouter(service: NativeAgentService): Router {
     // Answer to a hosted-browser approval shown in a running chat.
     r.post("/approvals/:requestId", h(async (req, res) => res.json(await service.answerApproval(uid(req), String(req.params.requestId), req.body))));
     r.post("/", h(async (req, res) => res.status(201).json(await service.create(uid(req), req.body))));
+    // Link an agent made in the Claude Console / on OpenAI's platform (owner only).
+    r.post("/import", h(async (req, res) => res.status(201).json(await service.importAgent(uid(req), email(req), req.body))));
+    r.post("/:id/refresh", h(async (req, res) => res.json(await service.refreshImported(uid(req), id(req)))));
     r.put("/:id", h(async (req, res) => res.json(await service.update(uid(req), id(req), req.body))));
     r.delete("/:id", h(async (req, res) => { await service.delete(uid(req), id(req)); res.status(204).end(); }));
 

@@ -46,6 +46,9 @@ import { PipelineRoutes } from "./routes/pipeline_routes";
 import { StudioRepository } from "./repository/studio_repository";
 import { StudioService } from "./core/studio/studio_service";
 import { createStudioHookRouter, createStudioRouter } from "./routes/studio_routes";
+import { AppRepository } from "./repository/app_repository";
+import { AppService } from "./core/apps/app_service";
+import { createAppRouter } from "./routes/app_routes";
 import type { ChatCommands } from "./channels/core/chat_bridge";
 import { AutomationRepository } from "./repository/automation_repository";
 import { AutomationDeps, AutomationService } from "./core/automations/automation_service";
@@ -60,8 +63,9 @@ import { createInsightsRouters } from "./routes/insights_routes";
 import { NativeAgentRepository, NativeProvider } from "./repository/native_agent_repository";
 import { NativeAgentService } from "./service/native_agents/native_agent_service";
 import { NativeBackend } from "./service/native_agents/native_types";
-import { ClaudeNativeBackend } from "./service/native_agents/claude_native";
+import { ClaudeNativeBackend, ownKeyEnvStateKey } from "./service/native_agents/claude_native";
 import { OpenAINativeBackend } from "./service/native_agents/openai_native";
+import { DeepSeekNativeBackend } from "./service/native_agents/deepseek_native";
 import { createNativeAgentRouter } from "./routes/native_agent_routes";
 import { createLocalCommandRouter } from "./routes/local_command_routes";
 import { LocalCommandBroker } from "./core/local_commands/local_command_broker";
@@ -72,7 +76,8 @@ import { createBillingRouter, createBillingWebhookRouter } from "./routes/billin
 import { closeRedis } from "./infra/redis";
 import { LLMKeyRepository } from "./repository/llm_key_repository";
 import { ModelRegistry } from "./service/model_registry";
-import { createLLMKeyRouter } from "./routes/llm_key_routes";
+import { createLLMKeyRouter, createModelPreferenceRouter } from "./routes/llm_key_routes";
+import { ModelPreferenceRepository } from "./repository/model_preference_repository";
 import { SettingsRepository } from "./repository/settings_repository";
 import { SettingsService } from "./service/settings_service";
 import { WhatsAppManager } from "./service/whatsapp_manager";
@@ -104,6 +109,10 @@ import { MarketplaceService } from "./core/marketplace/marketplace_service";
 import { MarketRepository } from "./repository/market_repository";
 import { MarketCatalogRepository } from "./repository/market_catalog_repository";
 import { createMarketApiRouter } from "./core/marketplace/api_v1";
+import { createSdkRouter } from "./routes/sdk_routes";
+import { createApiHistoryRouter } from "./routes/api_history_routes";
+import { ApiHistory } from "./service/api_history";
+import { ClientToolBroker } from "./core/client_tools/client_tools";
 import { createMarketRouter } from "./routes/market_routes";
 import { SessionSummaryRepository } from "./repository/session_summary_repository";
 dotenv.config();
@@ -153,7 +162,9 @@ async function wa() {
     const s3Config: S3Config = { region: process.env.AWS_REGION!, accesskeyid: process.env.AWS_ACCESS_KEY_ID!, secretaccesskey: process.env.AWS_SECRET_ACCESS_KEY! };
     const s3Client = new S3FileStore(process.env.S3_BUCKET || "nadeem-bucket-9891", s3Config);
     const embedder = new Embedder(OPENAI_API_KEY, EMBEDDING_MODEL, s3Client, vectorDb);
-    const chatMessageService = new MessageService(new SessionRepository(db), new MessageRepository(db));
+    const sessionRepo = new SessionRepository(db);
+    const chatMessageService = new MessageService(sessionRepo, new MessageRepository(db));
+    const apiHistory = new ApiHistory({ sessions: sessionRepo, messages: chatMessageService });
 
     const embed = new EmbedderAdapter(embedder);
     const toolRegistry = new LLMTool();
@@ -209,6 +220,7 @@ async function wa() {
         tools: toolRegistry,
         fileStore: s3Client,
         marketplace,
+        preferences: new ModelPreferenceRepository(db),
     });
     const knowledgeBase = new KnowledgeBase(s3Client, embedder, vectorDb);
     // What part of a chat's history each request carries: recent messages
@@ -253,12 +265,15 @@ async function wa() {
         // Commands on the user's own computer, through the desktop app (owner only, approved each time).
         localCommandTool: createLocalCommandTool(localCommands),
     });
-    // Provider-native agents (Claude Managed Agents / OpenAI Agents API), for
-    // each provider that has an API key.
+    // Provider agents, for each provider that has a server API key: Claude
+    // Managed Agents, the OpenAI Agents API, and DeepSeek (run in this
+    // server's loop). Users can also run them on their own keys.
     const nativeRepo = new NativeAgentRepository(db);
     const nativeBackends = new Map<NativeProvider, NativeBackend>();
     if (process.env.ANTHROPIC_API_KEY) nativeBackends.set("anthropic", new ClaudeNativeBackend(process.env.ANTHROPIC_API_KEY, nativeRepo));
     if (OPENAI_API_KEY) nativeBackends.set("openai", new OpenAINativeBackend(OPENAI_API_KEY));
+    // DeepSeek has no hosted agents: its agents run in this server's loop.
+    if (process.env.DEEPSEEK_API_KEY) nativeBackends.set("deepseek", new DeepSeekNativeBackend({ apiKey: process.env.DEEPSEEK_API_KEY, files: nativeRepo }));
     const nativeAgentService = new NativeAgentService({
         repo: nativeRepo,
         backends: nativeBackends,
@@ -267,6 +282,14 @@ async function wa() {
         vectorDb,
         embed,
         agents: agentService,
+        // Files agents make in their sandbox become download cards in the chat.
+        files: documentService,
+        // Users' own API keys can run provider agents too (billed by their provider).
+        keys: modelRegistry,
+        ownBackend: (provider, key) =>
+            provider === "anthropic" ? new ClaudeNativeBackend(key.apiKey, nativeRepo, ownKeyEnvStateKey(key.id, key.apiKey))
+                : provider === "openai" ? new OpenAINativeBackend(key.apiKey)
+                    : new DeepSeekNativeBackend({ apiKey: key.apiKey, baseUrl: key.baseUrl ?? undefined, models: key.models, files: nativeRepo }),
     });
     // Every user turn — web chat, WhatsApp, schedules — runs through this one
     // runtime: session check, agent/model resolution, one turn at a time per
@@ -429,6 +452,11 @@ async function wa() {
     studioService = new StudioService(new StudioRepository(db), agentRepo, agentService, pipelineService, chatMessageService);
     if (hostsJobs && process.env.SCHEDULER_ENABLED !== "false") studioService.start();
 
+    // Custom apps: pages users write, connected to an agent or Studio project.
+    const appService = new AppService({
+        repo: new AppRepository(db), agentRepo, agents: agentService, studioRepo: new StudioRepository(db), studio: studioService, messages: chatMessageService,
+    });
+
     const { searchRouter, usageRouter } = createInsightsRouters(new SearchRepository(db), usageRepo);
 
     const gateway = new VGateway(Number(process.env.PORT ?? 3000), db, chatRoutes, storageRoutes, whatsappRoutes, agentRoutes, pipelineRoutes, [
@@ -440,12 +468,16 @@ async function wa() {
         { path: "/api/local-commands", router: createLocalCommandRouter(localCommands) },
         { path: "/api/billing", router: createBillingRouter(billing) },
         { path: "/api/llm-keys", router: createLLMKeyRouter(modelRegistry) },
+        { path: "/api/model-preference", router: createModelPreferenceRouter(modelRegistry) },
         { path: "/api/artifacts", router: createArtifactRouter(artifactRepo) },
         { path: "/api/memory", router: createMemoryRouter(memoryService) },
         { path: "/api/skills", router: createSkillRouter(skillService) },
         { path: "/api/documents", router: createDocumentRouter(documentService) },
         { path: "/api/market", router: createMarketRouter(marketplace) },
+        // SDK conversation history for the Developer API page (signed in).
+        { path: "/api/sdk-history", router: createApiHistoryRouter(apiHistory) },
         { path: "/api/studio", router: createStudioRouter(studioService) },
+        { path: "/api/apps", router: createAppRouter(appService) },
         { path: "/api/automations", router: createAutomationRouter(automationService) },
         // Export / import agents and Agent Studio projects as JSON.
         { path: "/api/portable", router: createPortableRouter(new PortableService({ agentRepo, agents: agentService, studio: studioService, skills: skillService, kb: knowledgeBase })) },
@@ -455,6 +487,21 @@ async function wa() {
         { path: "/api/billing/webhook", router: createBillingWebhookRouter(billing) },
         // Developer API (its own sk-owl-… keys, not the app login).
         { path: "/api/v1", router: createMarketApiRouter(marketplace) },
+        // The Owl Bot SDK (same sk-owl-… keys): models and agents as the key's owner.
+        { path: "/api/sdk", router: createSdkRouter({
+            authenticate: (token) => marketplace.authenticate(token),
+            touchKey: (id) => marketplace.touchKey(id),
+            runtime,
+            messages: chatMessageService,
+            models: modelRegistry,
+            agents: agentService,
+            nativeAgents: nativeAgentService,
+            sessionLink: (sessionId, userId) => nativeRepo.sessionLink(sessionId, userId),
+            files: documentService,
+            history: apiHistory,
+            tagSession: (sessionId, keyId) => sessionRepo.setApiKey(sessionId, keyId),
+            clientTools: new ClientToolBroker(),
+        }) },
         // Agent Studio webhook triggers (the token in the URL is the credential).
         { path: "/api/studio-hooks", router: createStudioHookRouter(studioService) },
     ]);

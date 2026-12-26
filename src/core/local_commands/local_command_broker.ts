@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { redis, redisSubscriber } from "../../infra/redis";
+import { PendingAnswers } from "../../infra/pending_answers";
 
 // Commands an agent wants to run on the user's own computer, through the Owl
 // Bot desktop app. The server never runs them: the request goes to the chat
@@ -7,9 +6,7 @@ import { redis, redisSubscriber } from "../../infra/redis";
 // posts the result back to /api/local-commands/:id, which settles the
 // waiting tool call.
 //
-// Pending requests live in this process. With several processes/servers the
-// result may arrive at another one: requests are also kept in Redis and the
-// result is relayed over a channel (same scheme as browser approvals).
+// Waiting requests: infra/pending_answers (this process, plus Redis across servers).
 
 export const LOCAL_SHELLS = ["powershell", "cmd", "bash"] as const;
 export type LocalShell = (typeof LOCAL_SHELLS)[number];
@@ -36,11 +33,6 @@ export const APPROVAL_WINDOW_MS = 10 * 60_000;
 // Per stream, as posted by the desktop app (it caps output the same way).
 export const MAX_POSTED_OUTPUT = 100_000;
 
-const CHANNEL = "owlbot:local-command-results";
-const key = (id: string) => `owlbot:local-command:${id}`;
-
-type Pending = { userId: string; resolve: (r: LocalCommandResult) => void };
-
 export class LocalCommandError extends Error {
     constructor(message: string, public readonly status = 400) {
         super(message);
@@ -48,8 +40,7 @@ export class LocalCommandError extends Error {
 }
 
 export class LocalCommandBroker {
-    private pending = new Map<string, Pending>();
-    private subscribed = false;
+    private answers = new PendingAnswers<LocalCommandResult>("local-command", { expired: { status: "expired" }, cancelled: { status: "cancelled" } });
 
     // Sends the request (through `emit`) and waits for the desktop's answer.
     // Never throws: a timeout or Stop settles as expired/cancelled.
@@ -59,70 +50,22 @@ export class LocalCommandBroker {
         emit: (event: { type: string } & Record<string, unknown>) => void,
         signal?: AbortSignal,
     ): Promise<LocalCommandResult> {
-        const request: LocalCommandRequest = { requestId: randomUUID(), ...input };
         const waitMs = APPROVAL_WINDOW_MS + input.timeoutMinutes * 60_000 + 30_000;
-        const result = new Promise<LocalCommandResult>((resolve) => {
-            let settled = false;
-            const finish = (r: LocalCommandResult) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                signal?.removeEventListener("abort", onAbort);
-                this.pending.delete(request.requestId);
-                void redis()?.del(key(request.requestId)).catch(() => {});
-                resolve(r);
-            };
-            const onAbort = () => finish({ status: "cancelled" });
-            const timer = setTimeout(() => finish({ status: "expired" }), waitMs);
-            if (signal?.aborted) return finish({ status: "cancelled" });
-            signal?.addEventListener("abort", onAbort, { once: true });
-            this.pending.set(request.requestId, { userId, resolve: finish });
-            const r = redis();
-            if (r) {
-                this.ensureSubscribed();
-                void r.set(key(request.requestId), JSON.stringify({ userId }), "PX", waitMs)
-                    .catch((e) => console.error("[local-commands] couldn't store request:", e?.message));
-            }
-        });
-        emit({ type: "local_command_request", request });
-        return result;
+        const { id, answer } = this.answers.open(userId, waitMs, signal);
+        emit({ type: "local_command_request", request: { requestId: id, ...input } });
+        return answer;
     }
 
     // The desktop app's answer. Only the user who started the chat can answer.
     async answer(userId: string, requestId: string, body: unknown): Promise<{ ok: true }> {
         const result = parseResult(body);
-        const local = this.pending.get(requestId);
-        if (local) {
-            if (local.userId !== userId) throw new LocalCommandError("This request has expired or was already answered", 404);
-            local.resolve(result);
-            return { ok: true };
-        }
-        const r = redis();
-        const stored = r ? await r.get(key(requestId)).catch(() => null) : null;
-        if (!stored || (JSON.parse(stored) as { userId: string }).userId !== userId) {
-            throw new LocalCommandError("This request has expired or was already answered", 404);
-        }
-        await r!.publish(CHANNEL, JSON.stringify({ requestId, result }));
+        if (!(await this.answers.settle(userId, requestId, result))) throw new LocalCommandError("This request has expired or was already answered", 404);
         return { ok: true };
     }
 
     // Requests waiting in this process (tests, shutdown).
     get size(): number {
-        return this.pending.size;
-    }
-
-    private ensureSubscribed() {
-        const sub = redisSubscriber();
-        if (!sub || this.subscribed) return;
-        this.subscribed = true;
-        void sub.subscribe(CHANNEL).catch((e) => console.error("[local-commands] subscribe failed:", e?.message));
-        sub.on("message", (channel, raw) => {
-            if (channel !== CHANNEL) return;
-            try {
-                const { requestId, result } = JSON.parse(raw) as { requestId: string; result: LocalCommandResult };
-                this.pending.get(requestId)?.resolve(result);
-            } catch { /* ignore malformed */ }
-        });
+        return this.answers.size;
     }
 }
 

@@ -1,6 +1,6 @@
 import { InvalidSession } from "../error_handling/app_error";
 import { MessageRepository } from "../repository/message_repository";
-import { SessionRepository } from "../repository/sessiopn_repository";
+import { SessionRepository, SessionSource } from "../repository/sessiopn_repository";
 import { LLMMessage } from "../types/llm_message";
 import { Session } from "../types/type";
 
@@ -42,7 +42,7 @@ export class  MessageService{
 
 
 
-    async createSession(userId:string, source:"web"|"whatsapp"|"telegram"|"pipeline"="web", title?:string):Promise<Session>{
+    async createSession(userId:string, source:SessionSource="web", title?:string):Promise<Session>{
         const createdSession=await this.sessionRepository.createSession(userId, source, title);
         return createdSession;
     }
@@ -75,9 +75,16 @@ export class  MessageService{
         return this.sessionRepository.countPinned(userId);
     }
 
-    async loadMessages(sessionId:string):Promise<LLMMessage[]>{
+    // Pass userId whenever the id came from a request: then another user's
+    // chat is refused here too, not only by the caller's own check.
+    async loadMessages(sessionId:string, userId?:string):Promise<LLMMessage[]>{
+        if (userId !== undefined && !(await this.isSessionValid(sessionId, userId))) throw new InvalidSession();
         const messages=await this.messageRepository.getSessionMessages(sessionId)
         return messages
+    }
+
+    async ownsContainer(userId:string, containerId:string):Promise<boolean>{
+        return this.sessionRepository.ownsContainer(userId, containerId);
     }
 
     

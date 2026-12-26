@@ -1,4 +1,5 @@
 import multer from "multer";
+import type { NextFunction, Request, Response } from "express";
 import { kbScope } from "../core/workspaces/workspace_context";
 import { IFileStore, ListResult } from "../interfaces/ifilestore";
 import { BaseRouter } from "./base_router";
@@ -12,6 +13,17 @@ const upload = multer({
         files: 20,
     },
 });
+
+// Files are held in memory until stored, so cap the whole request, not only
+// each file: 20 x 100 MB per request would let a few requests exhaust RAM.
+// Browsers always send Content-Length with a form upload.
+const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_MB ?? 200) * 1024 * 1024;
+const uploadSizeLimit = (req: Request, res: Response, next: NextFunction) => {
+    const length = Number(req.headers["content-length"]);
+    if (!req.headers["content-length"] || !Number.isFinite(length)) return res.status(411).json({ message: "Upload size is required" });
+    if (length > MAX_UPLOAD_BYTES) return res.status(413).json({ message: `Uploads are limited to ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB at a time` });
+    next();
+};
 
 const MAX_CONCURRENT_FILE_OPS = 5;
 // Indexing embeds every chunk, so keep fewer in flight than plain uploads.
@@ -135,6 +147,7 @@ export class StorageRoutes extends BaseRouter<IFileStore> {
 
         this.router.post(
             "/upload",
+            uploadSizeLimit,
             upload.array("files"),
             this.asyncHandler(async (req, res, next) => {
                 try {

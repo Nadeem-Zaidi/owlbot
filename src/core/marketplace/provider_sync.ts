@@ -1,5 +1,5 @@
 import { MarketCatalogRepository, ProviderRow } from "../../repository/market_catalog_repository";
-import { assertPublicUrl } from "../../service/agents/url_guard";
+import { assertPublicUrl, publicFetch } from "../../service/agents/url_guard";
 import { huggingFaceInfo, isHfId } from "./huggingface";
 import { CatalogError, OwnCatalog } from "./own_catalog";
 import type { Catalog } from "./catalog";
@@ -98,7 +98,7 @@ export class ProviderSync {
         const headers: Record<string, string> = p.kind === "anthropic"
             ? { "x-api-key": key, "anthropic-version": "2023-06-01" }
             : { Authorization: `Bearer ${key}` };
-        const res = await fetch(`${p.base_url.replace(/\/+$/, "")}/models${p.kind === "anthropic" ? "?limit=1000" : ""}`, { headers, signal: AbortSignal.timeout(30_000) });
+        const res = await publicFetch(`${p.base_url.replace(/\/+$/, "")}/models${p.kind === "anthropic" ? "?limit=1000" : ""}`, { headers, signal: AbortSignal.timeout(30_000) });
         if (res.status === 401 || res.status === 403) throw new Error(`The provider rejected the API key (${res.status})`);
         if (!res.ok) throw new Error(`The provider answered ${res.status}`);
         const json: any = await res.json();

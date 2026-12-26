@@ -1,6 +1,7 @@
 import OpenAI from "openai";
+import { containerFileUrl, isContainerFileId, isContainerId } from "../core/code_interpreter/container_files";
 import { ToolLoopGuard } from "./tool_loop_guard";
-import { runToolCalls, ToolCallRequest, withToolPacks } from "./tool_runner";
+import { runToolCalls, ToolCallRequest, withToolPacks, withExtraTools } from "./tool_runner";
 import type { ResponseFunctionToolCall, ResponseInputFile, ResponseInputImage, ResponseInputItem, ResponseInputText, ResponseOutputText } from "openai/resources/responses/responses";
 import { ChatRunOptions, ILLM, ToolSource } from "../interfaces/illm";
 import { ContentPart, FileInput, ImageBase64Content, ImageUrlContent, LLMMessage, TextContent, Tool, ToolCall } from "../types/llm_message";
@@ -242,7 +243,7 @@ export class OpenAIProvider implements ILLM {
     }
     async *chatStream(messages: LLMMessage[], userId: string, sessionId: string, apiKey: string, signal: AbortSignal, model?: string, run?: ChatRunOptions): AsyncGenerator<LLMMessage, void, unknown> {
         const activeModel = model ?? this.config.model;
-        const toolset: ToolSource = withToolPacks(run?.tools ?? this.tools, run?.toolPacks);
+        const toolset: ToolSource = withToolPacks(withExtraTools(run?.tools ?? this.tools, run?.extraTools), run?.toolPacks);
         await this.messageService.runTransaction(sessionId, messages);
         const userSessionMessages = await this.messageService.loadMessages(sessionId);
         // Title after the first exchange (or for a chat still untitled). Not by
@@ -817,8 +818,10 @@ export class OpenAIProvider implements ILLM {
     ): Promise<{ url: string; key: string } | undefined> {
         if (!this.fileStore) return undefined;
         try {
+            // Ids come from the model's stream: check them like any other input.
+            if (!isContainerId(containerId) || !isContainerFileId(fileId)) return undefined;
             const contentRes = await fetch(
-                `https://api.openai.com/v1/containers/${containerId}/files/${fileId}/content`,
+                containerFileUrl(containerId, fileId, true),
                 { headers: { Authorization: `Bearer ${apiKey}` } }
             );
             if (!contentRes.ok) {

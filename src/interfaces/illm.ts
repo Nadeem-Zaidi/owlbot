@@ -23,6 +23,8 @@ export type ChatRunOptions = {
     limits?: RunLimits;
     // Opt-in tool packs turned on for this run ("documents" = Word & Excel).
     toolPacks?: string[];
+    // Tools added on top of the run's tool set (the SDK caller's own; they win on a name clash).
+    extraTools?: ToolDefinition[];
 };
 
 

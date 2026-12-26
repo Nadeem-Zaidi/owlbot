@@ -207,3 +207,18 @@ export function parseRoutePick(answer: string, routes: Route[]): Route | null {
 }
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// A review step's answer: the first line says PASS or REVISE, the rest is
+// feedback. Anything unclear counts as REVISE (with the whole reply as the
+// feedback), so a confused reviewer can't wave a draft through.
+export function parseReviewVerdict(answer: string): { pass: boolean; feedback: string } {
+    const text = answer.trim();
+    const lines = text.split("\n");
+    const first = lines.findIndex((l) => l.trim());
+    const head = first >= 0 ? lines[first].trim().replace(/[*_#`>\s]+/g, " ").trim() : "";
+    const m = head.match(/^(?:verdict\s*:?\s*)?(pass(?:ed)?|revise)\b/i);
+    if (!m) return { pass: false, feedback: text };
+    const verdict = m[1].toUpperCase();
+    const rest = [head.slice(m[0].length).replace(/^[\s:.\-—]+/, ""), ...lines.slice(first + 1)].join("\n").trim();
+    return { pass: verdict.startsWith("PASS"), feedback: verdict.startsWith("PASS") ? rest : rest || "Improve the draft." };
+}

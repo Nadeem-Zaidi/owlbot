@@ -5,10 +5,11 @@ export const MAX_FLOW_NODES = 30;
 export const MAX_ROUTES = 10;
 export const MAX_RULES_PER_ROUTE = 10;
 export const MAX_PARALLEL_BRANCHES = 5;
+export const MAX_REVIEW_ROUNDS = 5;
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
 // What a condition/router can look at: previous, input, node.<id> or node.<id>.<branch id>.
 const SOURCE_RE = /^(previous|input|node\.[A-Za-z0-9_-]{1,40}(\.[A-Za-z0-9_-]{1,40})?)$/;
-const BRANCH_RE = /^(true|false|approved|rejected|default|route:[A-Za-z0-9_-]{1,40})$/;
+const BRANCH_RE = /^(true|false|approved|rejected|passed|not_passed|default|route:[A-Za-z0-9_-]{1,40})$/;
 const RULE_OPS: RuleOp[] = [
     "contains", "not_contains", "equals", "matches", "starts_with", "ends_with", "one_of",
     "number_gt", "number_gte", "number_lt", "number_lte", "number_between",
@@ -144,6 +145,20 @@ export async function validateFlow(raw: any, agentExists: (kind: "agent" | "nati
                 nodes.push({ id, type: "router", position, label, mode, source, routes, ...(instructions ? { instructions } : {}) });
                 break;
             }
+            case "review": {
+                const pick = async (raw: any, role: string) => {
+                    const agent_kind: "agent" | "native" = raw?.agent_kind === "native" ? "native" : "agent";
+                    const agent_id = String(raw?.agent_id ?? "");
+                    if (!agent_id || !(await agentExists(agent_kind, agent_id))) throw new FlowError(`"${name}": choose one of your agents as the ${role}`);
+                    return { agent_kind, agent_id };
+                };
+                const writer = { ...(await pick(n.writer, "writer")), instruction: text(n.writer?.instruction, 4000, `"${name}" writer task`) };
+                const reviewer = { ...(await pick(n.reviewer, "reviewer")), criteria: text(n.reviewer?.criteria, 4000, `"${name}" review criteria`, true) };
+                const rounds = Number(n.max_rounds ?? 3);
+                if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_REVIEW_ROUNDS) throw new FlowError(`"${name}": rounds must be between 1 and ${MAX_REVIEW_ROUNDS}`);
+                nodes.push({ id, type: "review", position, label, writer, reviewer, max_rounds: rounds });
+                break;
+            }
             case "approval":
                 nodes.push({ id, type: "approval", position, label, message: text(n.message, 2000, `"${name}" message`) || "Approve to continue?", notify: n.notify !== false });
                 break;
@@ -191,6 +206,8 @@ export async function validateFlow(raw: any, agentExists: (kind: "agent" | "nati
             if (missing) throw new FlowError(`${name}: connect the "${missing.label}" route`);
             if (!branches.includes("default")) throw new FlowError(`${name}: connect the Otherwise route`);
             if (out.some((e) => !expected.includes(e.branch ?? ""))) throw new FlowError(`${name}: a connection belongs to a route that was removed — delete it`);
+        } else if (n.type === "review") {
+            if (!branches.includes("passed") || out.some((e) => e.branch !== "passed" && e.branch !== "not_passed")) throw new FlowError(`${name}: connect the Passed outcome (Not passed is optional)`);
         } else if (n.type === "approval") {
             if (!branches.includes("approved") || out.some((e) => e.branch !== "approved" && e.branch !== "rejected")) throw new FlowError(`${name}: connect the Approved outcome (Rejected is optional)`);
         } else if (out.length !== 1 || out[0].branch) {

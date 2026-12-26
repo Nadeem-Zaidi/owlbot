@@ -8,13 +8,15 @@ import { UsageTrackingLLM, usageIncrement } from "../../llms/usage_tracking";
 import { collectReply } from "../../core/runtime/collect";
 import { MessageService } from "../message_service";
 import { AgentError, AgentService, codeFunctionDto, functionDto } from "../agents/agent_service";
-import { assertPublicUrl } from "../agents/url_guard";
+import { assertPublicUrl, publicFetch } from "../agents/url_guard";
 import { MAX_TOOL_OUTPUT_CHARS, callHttpFunction, codeFunctionTool, decryptCodeSecrets, httpFunctionTool } from "../agents/agent_tools";
 import { codeFunctionsEnabled, isOwner } from "../agents/owner";
 import { runPython } from "../../protos/client";
 import { AgentCodeFunctionRow, AgentFunctionRow } from "../../repository/agent_repository";
 import { ToolDefinition } from "../../types/type";
-import { ApprovalAnswer, ApprovalRequest, NativeAgentSpec, NativeBackend, NativeTool, cancelAnswer } from "./native_types";
+import { ModelPreference, isOnlyOwn } from "../../repository/model_preference_repository";
+import { ATTACHMENT_LIMITS, ApprovalAnswer, ApprovalRequest, NativeAgentSpec, NativeAttachment, NativeBackend, NativeKeySource, NativeTool, OwnKeyRef, cancelAnswer, keyProvider, safeName } from "./native_types";
+import type { GeneratedFileDto } from "../../core/documents/document_service";
 import { redis, redisSubscriber } from "../../infra/redis";
 
 // With several processes/servers, the answer may arrive at a different one
@@ -32,7 +34,25 @@ type Deps = {
     embed: EmbeddingProvider;
     // Regular agents' service: provider agents reuse its function validation.
     agents: AgentService;
+    // Users' own API keys and model-source preference. With both of these,
+    // a provider agent can run on the user's own key instead of the server's
+    // provider account.
+    keys?: NativeKeySource;
+    ownBackend?: (provider: NativeProvider, key: OwnKeyRef) => NativeBackend;
+    // Where files an agent makes in its sandbox are kept for the user.
+    files?: { saveFile(userId: string, sessionId: string | null, filename: string, mime: string, data: Buffer): Promise<GeneratedFileDto> };
 };
+
+// A request's key_id → the account: null = the server's ("app"), else a key id.
+const accountId = (raw: unknown): string | null => (raw === null || raw === "app" || raw === "" ? null : String(raw));
+
+// The chat's name for a file an agent handed back (the UI shows it as a download card).
+export const AGENT_FILE_TOOL = "agent_file";
+
+// Which account an agent runs on, for the UI.
+// `models` on a key: its own list (DeepSeek keys); null = the provider's list.
+type ProviderAccounts = { app: boolean; keys: { id: string; label: string; models: string[] | null }[] };
+const OWN_KEY_CACHE_MAX = 200;
 
 const KB_TOOL = "search_knowledge_base";
 // How long the hosted browser waits for the user to allow a site / sign in.
@@ -41,6 +61,17 @@ const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 type PendingApproval = { userId: string; request: ApprovalRequest; resolve: (a: ApprovalAnswer) => void };
 
 const MCP_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const PROVIDERS: NativeProvider[] = ["anthropic", "openai", "deepseek"];
+const isProvider = (v: unknown): v is NativeProvider => PROVIDERS.includes(v as NativeProvider);
+// Provider agent ids: "agent_…" (Claude), "agt_…"/"agent_…" (OpenAI), and similar.
+const REMOTE_ID_RE = /^[A-Za-z0-9_-]{3,128}$/;
+// How each provider is named to users, and the server's .env key for it.
+const PROVIDER_INFO: Record<NativeProvider, { label: string; envKey: string }> = {
+    anthropic: { label: "Claude", envKey: "ANTHROPIC_API_KEY" },
+    openai: { label: "ChatGPT", envKey: "OPENAI_API_KEY" },
+    deepseek: { label: "DeepSeek", envKey: "DEEPSEEK_API_KEY" },
+};
+const label = (p: string) => PROVIDER_INFO[p as NativeProvider]?.label ?? p;
 const MAX_MCP_SERVERS = 10;
 
 const str = (v: unknown, max: number, field: string, required = false): string => {
@@ -58,6 +89,8 @@ export class NativeAgentService {
     // Browser approvals waiting for the user (one per open request).
     private approvals = new Map<string, PendingApproval>();
     private subscribed = false;
+    // Backends on users' own keys, rebuilt when the key changes.
+    private ownBackends = new Map<string, { stamp: number; backend: NativeBackend }>();
 
     constructor(private deps: Deps) {}
 
@@ -153,33 +186,124 @@ export class NativeAgentService {
         return { ok: true };
     }
 
+    // The server's own backend for a provider.
     private backend(provider: string): NativeBackend {
         const b = this.deps.backends.get(provider as NativeProvider);
-        if (!b) throw new AgentError(`${provider === "anthropic" ? "Claude" : provider === "openai" ? "ChatGPT" : provider} isn't configured on this server`);
+        if (!b) throw new AgentError(`${label(provider)} isn't configured on this server`);
         return b;
     }
 
-    // The switched-on provider, falling back to the first configured one.
-    async activeProvider(userId: string): Promise<NativeProvider | null> {
-        const saved = await this.deps.repo.activeProvider(userId);
-        if (saved && this.deps.backends.has(saved)) return saved;
-        return [...this.deps.backends.keys()][0] ?? null;
+    // The backend an agent (or a new one) runs on: the server's provider
+    // account (keyId null) or the user's own key. A key that was removed or
+    // turned off is an error — the agent is never moved to the server's account.
+    async backendOn(userId: string, provider: NativeProvider, keyId: string | null): Promise<NativeBackend> {
+        if (!keyId) return this.backend(provider);
+        const { keys, ownBackend } = this.deps;
+        if (!keys || !ownBackend) throw new AgentError("Own API keys can't run provider agents on this server");
+        const key = await keys.ownKey(userId, keyId);
+        if (!key) {
+            throw new AgentError("The API key this agent runs on was removed or turned off. Turn it back on in Settings → API keys, or edit the agent and pick another “Runs on”.", 409);
+        }
+        if (keyProvider(key.row) !== provider) throw new AgentError(`"${key.row.label}" isn't a ${label(provider)} key`);
+        const stamp = new Date(key.row.updated_at).getTime();
+        const hit = this.ownBackends.get(key.row.id);
+        if (hit && hit.stamp === stamp) return hit.backend;
+        const backend = ownBackend(provider, { id: key.row.id, apiKey: key.apiKey, baseUrl: key.row.base_url, models: key.row.models, stamp });
+        this.ownBackends.set(key.row.id, { stamp, backend });
+        while (this.ownBackends.size > OWN_KEY_CACHE_MAX) this.ownBackends.delete(this.ownBackends.keys().next().value!);
+        return backend;
+    }
+
+    backendForAgent(agent: NativeAgentRow): Promise<NativeBackend> {
+        return this.backendOn(agent.user_id, agent.provider, agent.key_id ?? null);
+    }
+
+    // Per provider: whether the server's account and which of the user's own
+    // keys can run its agents.
+    async accounts(userId: string): Promise<Map<NativeProvider, ProviderAccounts>> {
+        const own = this.deps.keys && this.deps.ownBackend ? await this.deps.keys.listOwnKeys(userId).catch(() => []) : [];
+        const out = new Map<NativeProvider, ProviderAccounts>();
+        for (const p of PROVIDERS) {
+            const keys = own.filter((k) => keyProvider(k) === p).map((k) => ({ id: k.id, label: k.label, models: p === "deepseek" && k.models.length ? k.models : null }));
+            const app = this.deps.backends.has(p);
+            if (app || keys.length) out.set(p, { app, keys });
+        }
+        return out;
+    }
+
+    // The user's model-source preference (null: none, or no preferences here).
+    private preference(userId: string): Promise<ModelPreference | null> {
+        return this.deps.keys?.preference(userId).catch(() => null) ?? Promise.resolve(null);
+    }
+
+    // The account a new agent goes on when the form doesn't say: the user's
+    // own key if their models come from their own keys, else the server's.
+    private defaultAccount(pref: ModelPreference | null, acc: ProviderAccounts): string | null {
+        if (pref?.source === "byok" || !acc.app) {
+            const preferred = acc.keys.find((k) => k.id === pref?.defaultKeyId) ?? acc.keys[0];
+            if (preferred) return preferred.id;
+        }
+        return acc.app ? null : (acc.keys[0]?.id ?? null);
+    }
+
+    // The account named in a request: key_id "app"/null = the server's, a key
+    // id = that own key; missing = the default.
+    private async accountFrom(userId: string, provider: NativeProvider, raw: unknown): Promise<string | null> {
+        const [accounts, pref] = await Promise.all([this.accounts(userId), this.preference(userId)]);
+        const acc = accounts.get(provider);
+        if (!acc) throw new AgentError(`${label(provider)} isn't configured on this server — add your own ${label(provider)} API key in Settings → API keys to use it`);
+        const keyId = raw === undefined ? this.defaultAccount(pref, acc) : accountId(raw);
+        if (keyId === null) {
+            if (!acc.app) throw new AgentError(`${label(provider)} isn't configured on this server — pick one of your own keys`);
+            if (isOnlyOwn(pref)) throw new AgentError("You chose to use only your own API keys — pick one of your keys for this agent", 403);
+            return null;
+        }
+        if (!acc.keys.some((k) => k.id === keyId)) throw new AgentError(`That key can't run ${label(provider)} agents — pick a ${label(provider)} key that's turned on`);
+        return keyId;
+    }
+
+    // The switched-on provider, falling back to the first available one.
+    async activeProvider(userId: string, known?: Map<NativeProvider, ProviderAccounts>): Promise<NativeProvider | null> {
+        const [available, saved] = await Promise.all([known ?? this.accounts(userId), this.deps.repo.activeProvider(userId)]);
+        if (saved && available.has(saved)) return saved;
+        return [...available.keys()][0] ?? null;
     }
 
     async overview(userId: string, email?: string) {
-        const active = await this.activeProvider(userId);
-        const agents = await this.deps.repo.list(userId);
+        const [accounts, pref, agents] = await Promise.all([this.accounts(userId), this.preference(userId), this.deps.repo.list(userId)]);
+        const active = await this.activeProvider(userId, accounts);
+        const keyLabel = new Map([...accounts.values()].flatMap((a) => a.keys.map((k) => [k.id, k.label] as const)));
+        const providers = [];
+        for (const [p, acc] of accounts) {
+            const defaultKeyId = this.defaultAccount(pref, acc);
+            const b = acc.app ? this.backend(p) : await this.backendOn(userId, p, acc.keys[0].id).catch(() => null);
+            if (!b) continue;
+            providers.push({ id: p, label: b.label, models: b.models(), features: b.features, accounts: acc, defaultAccount: defaultKeyId ?? "app" });
+        }
+        const hasOwnKey = [...accounts.values()].some((a) => a.keys.length > 0);
         return {
             activeProvider: active,
             canWriteCode: codeFunctionsEnabled() && isOwner(email),
-            providers: [...this.deps.backends.values()].map((b) => ({ id: b.provider, label: b.label, models: b.models() })),
-            agents: agents.map((a) => ({ ...this.dto(a), active: a.provider === active && this.deps.backends.has(a.provider) })),
+            // Linking a console agent on the server's provider accounts is for
+            // the app owner only; on their own key, anyone can link their own.
+            canImport: isOwner(email) || hasOwnKey,
+            canImportOnApp: isOwner(email),
+            onlyOwnKeys: isOnlyOwn(pref),
+            providers,
+            agents: agents.map((a) => ({
+                ...this.dto(a),
+                account: a.key_id ? "own" : "app",
+                key_label: a.key_id ? keyLabel.get(a.key_id) ?? null : null,
+                // A removed/turned-off key: the agent stays but can't run.
+                key_missing: !!a.key_id && !keyLabel.has(a.key_id),
+                active: a.provider === active && accounts.has(a.provider),
+            })),
         };
     }
 
     async setActiveProvider(userId: string, provider: unknown) {
-        if (provider !== "anthropic" && provider !== "openai") throw new AgentError("Unknown provider");
-        this.backend(provider);
+        if (!isProvider(provider)) throw new AgentError("Unknown provider");
+        if (!(await this.accounts(userId)).has(provider)) this.backend(provider); // throws "isn't configured"
         await this.deps.repo.setActiveProvider(userId, provider);
         return this.overview(userId);
     }
@@ -191,14 +315,17 @@ export class NativeAgentService {
     }
 
     async create(userId: string, body: any) {
-        const input = await this.validate(body);
-        const backend = this.backend(input.provider);
+        const provider = body?.provider;
+        if (!isProvider(provider)) throw new AgentError("Choose Claude, ChatGPT or DeepSeek");
+        const keyId = await this.accountFrom(userId, provider, body?.key_id);
+        const backend = await this.backendOn(userId, provider, keyId);
+        const input = await this.validate(body, backend);
         if (input.provider !== (await this.activeProvider(userId))) {
             throw new AgentError(`Switch to ${backend.label} to create ${backend.label} agents`);
         }
         const remote = await backend.createAgent(spec(input), await this.toolsFor(userId, input, [], []));
         try {
-            return this.dto(await this.deps.repo.create(userId, input, remote.remoteId, remote.version));
+            return this.dto(await this.deps.repo.create(userId, input, remote.remoteId, remote.version, false, keyId));
         } catch (err) {
             await backend.removeAgent(remote.remoteId).catch(() => {});
             throw err;
@@ -207,8 +334,15 @@ export class NativeAgentService {
 
     async update(userId: string, id: string, body: any) {
         const existing = await this.get(userId, id);
-        const input = await this.validate({ ...body, provider: existing.provider }); // provider can't change
-        const backend = this.backend(existing.provider);
+        // "Runs on" changed: the agent moves to the other account.
+        const switching = body?.key_id !== undefined && accountId(body.key_id) !== (existing.key_id ?? null);
+        if (existing.imported) {
+            if (switching) throw new AgentError("A linked agent stays on the account it was linked from. Link it again from the other account instead.");
+            return this.updateImported(userId, existing, body);
+        }
+        if (switching) return this.moveAccount(userId, existing, body);
+        const backend = await this.backendForAgent(existing);
+        const input = await this.validate({ ...body, provider: existing.provider }, backend);
         if (!existing.remote_agent_id) throw new AgentError("This agent has no provider copy; delete it and create it again");
         const [http, code] = await Promise.all([this.deps.repo.listFunctions(id), this.deps.repo.listCodeFunctions(id)]);
         if (input.knowledge_base && [...http, ...code].some((f) => f.name === KB_TOOL)) throw new AgentError(`A function is already named "${KB_TOOL}"`);
@@ -218,18 +352,123 @@ export class NativeAgentService {
         return this.dto(updated);
     }
 
+    // Moves an agent between the server's account and the user's own key (or
+    // between two keys). The provider copy lives in one account, so a new one
+    // is made in the target account with the same settings and functions; the
+    // old copy and its sessions are removed when they can still be reached
+    // (not when the old key was deleted). Chats keep their history here but
+    // start a fresh provider session on their next message.
+    private async moveAccount(userId: string, existing: NativeAgentRow, body: any) {
+        const keyId = await this.accountFrom(userId, existing.provider, body.key_id);
+        const target = await this.backendOn(userId, existing.provider, keyId);
+        const input = await this.validate({ ...body, provider: existing.provider }, target);
+        // The old backend is looked up before the move: null when its key is gone.
+        const [[http, code], oldSessions, old] = await Promise.all([
+            this.functionsOf(existing.id),
+            this.deps.repo.remoteSessions(existing.id),
+            this.backendForAgent(existing).catch(() => null),
+        ]);
+        if (input.knowledge_base && [...http, ...code].some((f) => f.name === KB_TOOL)) throw new AgentError(`A function is already named "${KB_TOOL}"`);
+        const oldRemoteId = existing.remote_agent_id;
+        const remote = await target.createAgent(spec(input), await this.toolsFor(userId, input, http, code));
+        let moved: NativeAgentRow;
+        try {
+            const row = await this.deps.repo.moveAccount(existing.id, userId, input, keyId, remote.remoteId, remote.version);
+            if (!row) throw new AgentError("Agent not found", 404);
+            moved = row;
+        } catch (err) {
+            await target.removeAgent(remote.remoteId).catch(() => {});
+            throw err;
+        }
+        if (old) await removeRemote(old, oldSessions, oldRemoteId);
+        return this.dto(moved);
+    }
+
+    // ── agents made in the provider's console ──
+    // Linked, not copied: Owl Bot never changes or deletes them there. On the
+    // server's provider account it's owner only, because any id there would
+    // otherwise let a user borrow another account's agent. On a user's own
+    // key the provider only shows agents in their own account.
+
+    async importAgent(userId: string, email: string | undefined, body: any) {
+        const provider = body?.provider;
+        if (!isProvider(provider)) throw new AgentError("Choose Claude or ChatGPT");
+        let raw = body?.key_id;
+        if (!isOwner(email)) {
+            // Anyone else links only from their own account.
+            if (raw === undefined) raw = (await this.accounts(userId)).get(provider)?.keys[0]?.id ?? null;
+            if (accountId(raw) === null) {
+                throw new AgentError(`Only the app owner can link agents from the server's provider account. Add your own ${label(provider)} API key in Settings → API keys to link agents from your account.`, 403);
+            }
+        }
+        const keyId = await this.accountFrom(userId, provider, raw);
+        const backend = await this.backendOn(userId, provider, keyId);
+        if (!backend.features.import || !backend.importAgent) throw new AgentError(`${backend.label} agents can't be linked — create one here instead`);
+        if (provider !== (await this.activeProvider(userId))) throw new AgentError(`Switch to ${backend.label} to link ${backend.label} agents`);
+        const remoteId = str(body?.remote_agent_id, 128, "Agent ID", true);
+        if (!REMOTE_ID_RE.test(remoteId)) throw new AgentError("That doesn't look like an agent ID");
+        if (await this.deps.repo.findByRemote(provider, remoteId, keyId ? userId : undefined)) throw new AgentError("That agent is already linked in Owl Bot", 409);
+
+        const remote = await this.readRemote(backend, remoteId);
+        const input: NativeAgentInput = {
+            provider,
+            icon: str(body?.icon, 8, "Icon") || "🔗",
+            knowledge_base: false,
+            ...fromRemote(remote, "Imported agent"),
+            // OpenAI picks the sandbox per session, so the importer chooses it.
+            code_sandbox: provider === "openai" ? !!body?.code_sandbox : remote.code_sandbox,
+        };
+        return this.dto(await this.deps.repo.create(userId, input, remote.remoteId, remote.version, true, keyId));
+    }
+
+    // Pulls the latest name, instructions and tools from the provider.
+    async refreshImported(userId: string, id: string) {
+        const agent = await this.get(userId, id);
+        if (!agent.imported || !agent.remote_agent_id) throw new AgentError("Only linked agents can be refreshed");
+        const remote = await this.readRemote(await this.backendForAgent(agent), agent.remote_agent_id);
+        const updated = await this.deps.repo.update(id, userId, {
+            ...agent,
+            ...fromRemote(remote, agent.name),
+            code_sandbox: agent.provider === "openai" ? agent.code_sandbox : remote.code_sandbox,
+        }, remote.version);
+        return this.dto(updated!);
+    }
+
+    private async readRemote(backend: NativeBackend, remoteId: string) {
+        let remote;
+        try {
+            remote = await backend.importAgent!(remoteId);
+        } catch (err: any) {
+            if (Number(err?.status) === 404) throw new AgentError(`No ${backend.label} agent with that ID in this account`, 404);
+            throw err;
+        }
+        // Agents Owl Bot created for its users can't be linked again by id.
+        if (remote.metadata?.app === "owlbot") throw new AgentError("That agent was created by Owl Bot for a user, so it can't be linked", 403);
+        if (remote.archived) throw new AgentError("That agent is archived in the provider's console");
+        return remote;
+    }
+
+    // Only what lives in Owl Bot can change: the icon, and for ChatGPT agents
+    // the per-session sandbox. Name, instructions and tools are edited in the
+    // provider's console, then pulled in with refresh.
+    private async updateImported(userId: string, agent: NativeAgentRow, body: any) {
+        const updated = await this.deps.repo.update(agent.id, userId, {
+            ...agent,
+            icon: str(body?.icon, 8, "Icon") || agent.icon,
+            code_sandbox: agent.provider === "openai" && typeof body?.code_sandbox === "boolean" ? body.code_sandbox : agent.code_sandbox,
+        }, agent.remote_version);
+        return this.dto(updated!);
+    }
+
     async delete(userId: string, id: string) {
         const agent = await this.get(userId, id);
-        const backend = this.deps.backends.get(agent.provider);
+        // On a removed key the provider copy can't be reached; only ours goes.
+        const backend = await this.backendForAgent(agent).catch(() => null);
         if (backend) {
             // Best effort: the local agent goes even if the provider copy is
             // already gone or the provider is unreachable.
-            for (const rs of await this.deps.repo.remoteSessions(agent.id)) {
-                await backend.removeSession(rs).catch((e) => console.warn(`[native-agents] couldn't remove session ${rs}:`, e?.message ?? e));
-            }
-            if (agent.remote_agent_id) {
-                await backend.removeAgent(agent.remote_agent_id).catch((e) => console.warn(`[native-agents] couldn't remove agent ${agent.remote_agent_id}:`, e?.message ?? e));
-            }
+            // A linked agent belongs to the console; only our link goes.
+            await removeRemote(backend, await this.deps.repo.remoteSessions(agent.id), agent.imported ? null : agent.remote_agent_id);
         }
         await this.deps.repo.delete(id, userId);
     }
@@ -250,19 +489,21 @@ export class NativeAgentService {
         }
         if (!agentId) return null;
         const agent = await this.get(userId, agentId);
-        const active = await this.activeProvider(userId);
-        if (agent.provider !== active) {
-            const label = this.deps.backends.get(agent.provider)?.label ?? agent.provider;
-            throw new AgentError(`"${agent.name}" is a ${label} agent. Switch to ${label} on the Provider agents page to use it.`, 409);
-        }
+        await this.requireActive(userId, agent);
         return { agent, remoteSessionId: link.remote_session_id };
     }
 
-    // Throws (409) when the agent's provider isn't the one switched on.
+    // Throws (409) when the agent's provider isn't the one switched on, and
+    // (403) for an agent on the server's account when the user chose to use
+    // only their own keys.
     async requireActive(userId: string, agent: NativeAgentRow): Promise<void> {
-        if (agent.provider !== (await this.activeProvider(userId))) {
-            const label = this.deps.backends.get(agent.provider)?.label ?? agent.provider;
-            throw new AgentError(`"${agent.name}" is a ${label} agent. Switch to ${label} on the Provider agents page to use it.`, 409);
+        const [active, pref] = await Promise.all([this.activeProvider(userId), this.preference(userId)]);
+        if (agent.provider !== active) {
+            const name = label(agent.provider);
+            throw new AgentError(`"${agent.name}" is a ${name} agent. Switch to ${name} on the Provider agents page to use it.`, 409);
+        }
+        if (!agent.key_id && isOnlyOwn(pref)) {
+            throw new AgentError(`"${agent.name}" runs on the app's ${label(agent.provider)} account, and you chose to use only your own API keys. Edit the agent and set “Runs on” to My key.`, 403);
         }
     }
 
@@ -279,12 +520,17 @@ export class NativeAgentService {
 
     // An ILLM for one chat turn, so the chat route, usage tracking and history
     // work exactly as they do for normal chats.
+    // On the user's own key the turn is theirs to pay: it's recorded as such
+    // and doesn't count toward the plan.
     llmFor(agent: NativeAgentRow, remoteSessionId: string | null, interactive = true): ILLM {
-        return new UsageTrackingLLM(new NativeAgentLLM(this, agent, remoteSessionId, interactive), this.deps.usage);
+        return new UsageTrackingLLM(new NativeAgentLLM(this, agent, remoteSessionId, interactive), this.deps.usage, agent.key_id ? { keyId: agent.key_id } : null);
     }
 
     get messages() { return this.deps.messageService; }
-    backendFor(provider: NativeProvider) { return this.backend(provider); }
+    saveAgentFile(userId: string, sessionId: string, filename: string, mime: string, data: Buffer): Promise<GeneratedFileDto> {
+        if (!this.deps.files) throw new Error("Files from provider agents can't be kept on this server");
+        return this.deps.files.saveFile(userId, sessionId, filename, mime, data);
+    }
     setRemoteSession(sessionId: string, remoteId: string) { return this.deps.repo.setRemoteSession(sessionId, remoteId); }
 
     // Tools our server answers for the agent: the knowledge base search plus
@@ -321,12 +567,23 @@ export class NativeAgentService {
     async listFunctions(userId: string, email: string | undefined, agentId: string) {
         await this.get(userId, agentId);
         const [http, code] = await Promise.all([this.deps.repo.listFunctions(agentId), this.deps.repo.listCodeFunctions(agentId)]);
-        return { functions: http.map(functionDto), codeFunctions: code.map(codeFunctionDto), canWriteCode: codeFunctionsEnabled() && isOwner(email) };
+        return {
+            functions: http.map(functionDto), codeFunctions: code.map(codeFunctionDto), canWriteCode: codeFunctionsEnabled() && isOwner(email),
+            // Why Python functions aren't offered, so the UI can say so.
+            codeAccess: { enabled: codeFunctionsEnabled(), email: email ?? null },
+        };
+    }
+
+    // The agent, if its functions are managed here (not for linked agents).
+    private async toolsEditable(userId: string, agentId: string): Promise<NativeAgentRow> {
+        const agent = await this.get(userId, agentId);
+        if (agent.imported) throw new AgentError("Linked agents' tools are managed in the provider's console");
+        return agent;
     }
 
     private async pushTools(userId: string, agent: NativeAgentRow, http: AgentFunctionRow[], code: AgentCodeFunctionRow[]) {
         if (!agent.remote_agent_id) throw new AgentError("This agent has no provider copy; delete it and create it again");
-        const backend = this.backend(agent.provider);
+        const backend = await this.backendForAgent(agent);
         const { version } = await backend.updateAgent(agent.remote_agent_id, spec(agent), await this.toolsFor(userId, agent, http, code));
         await this.deps.repo.setRemoteVersion(agent.id, version);
     }
@@ -341,7 +598,7 @@ export class NativeAgentService {
     }
 
     async createFunction(userId: string, agentId: string, body: any) {
-        const agent = await this.get(userId, agentId);
+        const agent = await this.toolsEditable(userId, agentId);
         const input = this.deps.agents.normalizeFunction(body, null);
         await this.publicUrl(input.url);
         const [http, code] = await this.functionsOf(agentId);
@@ -352,7 +609,7 @@ export class NativeAgentService {
     }
 
     async updateFunction(userId: string, agentId: string, fnId: string, body: any) {
-        const agent = await this.get(userId, agentId);
+        const agent = await this.toolsEditable(userId, agentId);
         const existing = await this.deps.repo.getFunction(agentId, fnId);
         if (!existing) throw new AgentError("Function not found", 404);
         const input = this.deps.agents.normalizeFunction(body, existing);
@@ -364,7 +621,7 @@ export class NativeAgentService {
     }
 
     async deleteFunction(userId: string, agentId: string, fnId: string) {
-        const agent = await this.get(userId, agentId);
+        const agent = await this.toolsEditable(userId, agentId);
         const [http, code] = await this.functionsOf(agentId);
         if (!http.some((f) => f.id === fnId)) throw new AgentError("Function not found", 404);
         await this.pushTools(userId, agent, http.filter((f) => f.id !== fnId), code);
@@ -395,7 +652,7 @@ export class NativeAgentService {
 
     async createCodeFunction(userId: string, email: string | undefined, agentId: string, body: any) {
         this.requireOwner(email);
-        const agent = await this.get(userId, agentId);
+        const agent = await this.toolsEditable(userId, agentId);
         const input = this.deps.agents.normalizeCodeFunction(body, null);
         const [http, code] = await this.functionsOf(agentId);
         this.assertNameFree(agent, input.name, http, code);
@@ -406,7 +663,7 @@ export class NativeAgentService {
 
     async updateCodeFunction(userId: string, email: string | undefined, agentId: string, fnId: string, body: any) {
         this.requireOwner(email);
-        const agent = await this.get(userId, agentId);
+        const agent = await this.toolsEditable(userId, agentId);
         const existing = await this.deps.repo.getCodeFunction(agentId, fnId);
         if (!existing) throw new AgentError("Code function not found", 404);
         const input = this.deps.agents.normalizeCodeFunction({ ...existing, ...body }, existing);
@@ -418,7 +675,7 @@ export class NativeAgentService {
 
     // Deleting is allowed for the agent's owner even if code functions are off.
     async deleteCodeFunction(userId: string, agentId: string, fnId: string) {
-        const agent = await this.get(userId, agentId);
+        const agent = await this.toolsEditable(userId, agentId);
         const [http, code] = await this.functionsOf(agentId);
         if (!code.some((f) => f.id === fnId)) throw new AgentError("Code function not found", 404);
         await this.pushTools(userId, agent, http, code.filter((f) => f.id !== fnId));
@@ -437,10 +694,8 @@ export class NativeAgentService {
         }
     }
 
-    private async validate(b: any): Promise<NativeAgentInput> {
-        const provider = b?.provider;
-        if (provider !== "anthropic" && provider !== "openai") throw new AgentError("Choose Claude or ChatGPT");
-        const backend = this.backend(provider);
+    private async validate(b: any, backend: NativeBackend): Promise<NativeAgentInput> {
+        const provider = backend.provider;
         const name = str(b?.name, 120, "Name", true);
         const model = str(b?.model, 100, "Model") || backend.models()[0];
         if (!backend.models().includes(model)) throw new AgentError(`Model "${model}" isn't available for ${backend.label} agents`);
@@ -473,14 +728,14 @@ export class NativeAgentService {
             web_search: !!b?.web_search,
             code_sandbox: !!b?.code_sandbox,
             knowledge_base: !!b?.knowledge_base,
-            browser: this.browserFlag(provider, b?.browser),
+            browser: this.browserFlag(backend, b?.browser),
             mcp_servers,
         };
     }
 
-    private browserFlag(provider: NativeProvider, value: unknown): boolean {
+    private browserFlag(backend: NativeBackend, value: unknown): boolean {
         if (!value) return false;
-        if (provider !== "openai") throw new AgentError("The browser is only available for ChatGPT agents (OpenAI computer use)");
+        if (!backend.features.browser) throw new AgentError("The browser is only available for ChatGPT agents (OpenAI computer use)");
         return true;
     }
 
@@ -511,11 +766,33 @@ class NativeAgentLLM implements ILLM {
 
     async *chatStream(messages: LLMMessage[], userId: string, sessionId: string, _apiKey: string, signal: AbortSignal, _model?: string, _run?: ChatRunOptions): AsyncGenerator<LLMMessage, void, unknown> {
         const ms = this.svc.messages;
-        const text = messageText(messages);
-        if (!text) {
-            yield { type: "error", message: "Provider agents can only read text messages for now." } as LLMMessage;
+        let text = messageText(messages);
+        let attachments: NativeAttachment[] = [];
+        try {
+            attachments = await attachmentsOf(messages);
+        } catch (err) {
+            yield { type: "error", message: err instanceof Error ? err.message : String(err) } as LLMMessage;
             return;
         }
+        if (!text && !attachments.length) {
+            yield { type: "error", message: "Send a message or attach a file." } as LLMMessage;
+            return;
+        }
+        let backend: NativeBackend;
+        try {
+            backend = await this.svc.backendForAgent(this.agent);
+        } catch (err) {
+            yield { type: "error", message: err instanceof Error ? err.message : String(err) } as LLMMessage;
+            return;
+        }
+        if (attachments.length && !backend.features.attachments) {
+            // e.g. DeepSeek: say so instead of silently dropping them.
+            text = [text, `[The user attached ${attachments.map((a) => `"${a.filename}"`).join(", ")}, but ${backend.label} agents can't open attachments yet]`].filter(Boolean).join("\n\n");
+            attachments = [];
+        }
+        // Agents that run here (DeepSeek) get the earlier turns with each
+        // message; hosted ones remember them in their own session.
+        const history = backend.hostsSessions ? undefined : historyOf(await ms.loadMessages(sessionId, userId));
         await ms.runTransaction(sessionId, messages);
 
         // First message of the chat names it.
@@ -526,17 +803,19 @@ class NativeAgentLLM implements ILLM {
             yield { type: "session_title", content: title } as LLMMessage;
         }
 
-        const backend = this.svc.backendFor(this.agent.provider);
         let reply = "";
         let failed: string | null = null;
         const toolRows: LLMMessage[] = [];
         try {
             for await (const ev of backend.runTurn({
+                chatSessionId: sessionId,
+                history,
                 remoteAgentId: this.agent.remote_agent_id!,
                 remoteSessionId: this.remoteSessionId,
                 spec: spec(this.agent),
                 title: session?.title ?? text.slice(0, 60),
                 text,
+                attachments,
                 tools: await this.svc.agentTools(userId, this.agent),
                 signal,
                 onSession: async (rid) => { this.remoteSessionId = rid; await this.svc.setRemoteSession(sessionId, rid); },
@@ -564,6 +843,23 @@ class NativeAgentLLM implements ILLM {
                     case "usage":
                         yield usageIncrement(ev.usage, ev.model);
                         break;
+                    case "file": {
+                        // Kept like the assistant's Word/Excel files: a download card in
+                        // the chat (also after reload), and sent on WhatsApp/Telegram.
+                        const callId = `agent_file_${toolRows.length}_${Date.now().toString(36)}`;
+                        let output: string;
+                        try {
+                            output = JSON.stringify({ generated_file: await this.svc.saveAgentFile(userId, sessionId, ev.filename, ev.mime, ev.data) });
+                        } catch (err) {
+                            console.error("[native-agents] couldn't keep an agent file:", err);
+                            output = JSON.stringify({ error: `Couldn't keep "${ev.filename}"` });
+                        }
+                        yield { type: "function_call", tool_call_id: callId, name: AGENT_FILE_TOOL } as LLMMessage;
+                        yield { type: "function_call_output", tool_call_id: callId, output } as LLMMessage;
+                        toolRows.push({ role: "tool_call", type: "tool_call", tool_call_id: callId, name: AGENT_FILE_TOOL, arguments: { filename: ev.filename } } as LLMMessage);
+                        toolRows.push({ role: "tool_call_output", type: "tool_call_output", tool_call_id: callId, output } as LLMMessage);
+                        break;
+                    }
                     case "approval_request": {
                         // Shown in the chat for the user to answer. Never includes typed values.
                         const r = ev.request;
@@ -581,12 +877,12 @@ class NativeAgentLLM implements ILLM {
                         yield { type: "browser_screenshot", tool_call_id: ev.id, image: ev.image } as unknown as LLMMessage;
                         break;
                     case "error":
-                        failed = ev.message;
+                        failed = providerError(ev.message, undefined, this.agent);
                         break;
                 }
             }
         } catch (err) {
-            if (!signal.aborted) failed = err instanceof Error ? err.message : String(err);
+            if (!signal.aborted) failed = providerError(err instanceof Error ? err.message : String(err), Number((err as any)?.status) || undefined, this.agent);
         }
 
         // History: tool calls (paired with outputs) first, then the reply.
@@ -614,11 +910,72 @@ class NativeAgentLLM implements ILLM {
     }
 }
 
+// A rejected API key, said plainly: which key to fix, and where. The
+// provider's own text echoes part of the key, so it isn't shown.
+export function providerError(message: string, status: number | undefined, agent: Pick<NativeAgentRow, "provider" | "key_id">): string {
+    const auth = status === 401 || /incorrect api key|invalid[ _-]?api[ _-]?key|invalid x-api-key|authentication_error/i.test(message);
+    if (!auth) return message;
+    const name = label(agent.provider);
+    return agent.key_id
+        ? `${name} rejected your API key for this agent. Check or replace it in Settings → API keys.`
+        : `${name} rejected the server's API key (${PROVIDER_INFO[agent.provider].envKey}). The app owner needs to put a valid key in the backend .env and restart it.`;
+}
+
+// The images and files on the user's new message, read into memory for the
+// provider (URLs go through the guarded fetcher, like any user-given URL).
+export async function attachmentsOf(messages: LLMMessage[], fetchImpl: typeof fetch = publicFetch as unknown as typeof fetch): Promise<NativeAttachment[]> {
+    const out: NativeAttachment[] = [];
+    const add = (a: NativeAttachment) => {
+        if (out.length >= ATTACHMENT_LIMITS.maxFiles) throw new Error(`Attach up to ${ATTACHMENT_LIMITS.maxFiles} files at a time`);
+        if (a.data.length > ATTACHMENT_LIMITS.maxBytes) throw new Error(`"${a.filename}" is over ${ATTACHMENT_LIMITS.maxBytes / 1024 / 1024} MB`);
+        out.push(a);
+    };
+    const download = async (url: string, name: string) => {
+        const res = await fetchImpl(url, { signal: AbortSignal.timeout(30_000) });
+        if (!res.ok) throw new Error(`Couldn't read the attachment "${name}"`);
+        const declared = Number(res.headers.get("content-length") ?? 0);
+        if (declared > ATTACHMENT_LIMITS.maxBytes) throw new Error(`"${name}" is over ${ATTACHMENT_LIMITS.maxBytes / 1024 / 1024} MB`);
+        return { data: Buffer.from(await res.arrayBuffer()), mime: (res.headers.get("content-type") ?? "").split(";")[0].trim() };
+    };
+    // Downloads run together; the limits are checked in message order.
+    const pending: Promise<NativeAttachment>[] = [];
+    for (const m of messages) {
+        if (m.role !== "user" || !Array.isArray(m.content)) continue;
+        for (const p of m.content as any[]) {
+            if (p?.type === "input_base64_image" && p.source?.data) {
+                pending.push(Promise.resolve({ kind: "image", filename: "image", mime: String(p.source.media_type ?? "image/png"), data: Buffer.from(String(p.source.data), "base64") }));
+            } else if (p?.type === "input_url_image" && p.image_url?.url) {
+                pending.push(download(String(p.image_url.url), "image")
+                    .then((got) => ({ kind: "image", filename: "image", mime: got.mime.startsWith("image/") ? got.mime : "image/png", data: got.data })));
+            } else if (p?.type === "input_file" && p.fileUrl) {
+                const name = safeName(String(p.fileName ?? p.file_id ?? "file"));
+                const ext = (p.fileExtension ?? name.split(".").pop() ?? "").toLowerCase().replace(/^\./, "");
+                pending.push(download(String(p.fileUrl), name)
+                    .then((got) => ({ kind: "file", filename: name, mime: ext === "pdf" ? "application/pdf" : got.mime || "application/octet-stream", data: got.data })));
+            }
+        }
+    }
+    if (pending.length > ATTACHMENT_LIMITS.maxFiles) throw new Error(`Attach up to ${ATTACHMENT_LIMITS.maxFiles} files at a time`);
+    for (const a of await Promise.all(pending)) add(a);
+    return out;
+}
+
+// Earlier turns as plain text, for agents that run on this server.
+function historyOf(messages: LLMMessage[]): { role: "user" | "assistant"; text: string }[] {
+    const out: { role: "user" | "assistant"; text: string }[] = [];
+    for (const m of messages) {
+        if (m.type !== "message" || (m.role !== "user" && m.role !== "assistant")) continue;
+        const text = messageText([m]);
+        if (text) out.push({ role: m.role, text });
+    }
+    return out;
+}
+
 function messageText(messages: LLMMessage[]): string {
     const parts: string[] = [];
     for (const m of messages) {
         if (typeof m.content === "string") parts.push(m.content);
-        else if (Array.isArray(m.content)) for (const c of m.content as any[]) if ((c?.type === "text" || c?.type === "input_text") && c.text) parts.push(c.text);
+        else if (Array.isArray(m.content)) for (const c of m.content as any[]) if ((c?.type === "text" || c?.type === "input_text" || c?.type === "output_text") && c.text) parts.push(c.text);
     }
     return parts.join("\n\n").trim();
 }
@@ -630,4 +987,28 @@ function safeArgs(input: unknown): Record<string, unknown> {
         return { input };
     }
     return {};
+}
+
+// The agent's fields that come from the provider's copy (linking / refreshing).
+function fromRemote(remote: { name: string; description: string; instructions: string; model: string; web_search: boolean; browser: boolean; mcp_servers: NativeAgentInput["mcp_servers"] }, fallbackName: string) {
+    return {
+        name: (remote.name || fallbackName).slice(0, 120),
+        description: remote.description.slice(0, 500),
+        instructions: remote.instructions.slice(0, 50_000),
+        model: remote.model.slice(0, 100),
+        web_search: remote.web_search,
+        browser: remote.browser,
+        mcp_servers: remote.mcp_servers.slice(0, MAX_MCP_SERVERS),
+    };
+}
+
+// Best effort: removes a provider copy and its sessions, a few at a time.
+async function removeRemote(backend: NativeBackend, sessions: string[], remoteAgentId: string | null) {
+    for (let i = 0; i < sessions.length; i += 6) {
+        await Promise.allSettled(sessions.slice(i, i + 6).map((rs) => backend.removeSession(rs)
+            .catch((e) => console.warn(`[native-agents] couldn't remove session ${rs}:`, e?.message ?? e))));
+    }
+    if (remoteAgentId) {
+        await backend.removeAgent(remoteAgentId).catch((e) => console.warn(`[native-agents] couldn't remove agent ${remoteAgentId}:`, e?.message ?? e));
+    }
 }

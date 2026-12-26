@@ -21,6 +21,9 @@ export type DocumentStyle = { company: string; color: string; font: string; foot
 
 export type GeneratedFileDto = Pick<GeneratedFileRow, "id" | "kind" | "filename" | "size"> & { created_at: Date };
 
+// Served back on download: only plain types, so nothing renders as a page.
+const safeMime = (m: string) => (/^(image\/(png|jpeg|gif|webp)|application\/(pdf|json|zip)|text\/(csv|plain|markdown))$/.test(m) ? m : "application/octet-stream");
+
 const dto = (f: GeneratedFileRow): GeneratedFileDto => ({ id: f.id, kind: f.kind, filename: f.filename, size: f.size, created_at: f.created_at });
 
 // "Q3 report: final/v2" → "Q3 report final v2.docx"
@@ -64,6 +67,20 @@ export class DocumentService {
         return dto(await this.repo.addFile({ id, user_id: userId, session_id: sessionId, kind, filename, mime, s3_key: prefix + filename, size: content.length }));
     }
 
+    // A file a provider agent made in its sandbox, kept like the assistant's
+    // own Word/Excel files (download card, WhatsApp/Telegram delivery).
+    async saveFile(userId: string, sessionId: string | null, rawName: string, mime: string, content: Buffer): Promise<GeneratedFileDto> {
+        if (content.length > MAX_FILE_BYTES) throw new DocumentError("The file is too large.");
+        const filename = String(rawName ?? "").split(/[\\/]/).pop()!.replace(/[:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "file";
+        const ext = filename.toLowerCase().split(".").pop();
+        const kind = ext === "docx" ? "word" : ext === "xlsx" ? "excel" : "file";
+        const type = kind === "word" ? WORD_MIME : kind === "excel" ? EXCEL_MIME : safeMime(mime);
+        const id = randomUUID();
+        const prefix = `generated/${userId}/${id}/`;
+        await this.storage.upload([{ buffer: content, originalname: filename, mimetype: type }], prefix);
+        return dto(await this.repo.addFile({ id, user_id: userId, session_id: sessionId, kind, filename, mime: type, s3_key: prefix + filename, size: content.length }));
+    }
+
     // The file's bytes (download route, WhatsApp/Telegram delivery).
     async load(userId: string, id: string): Promise<{ buffer: Buffer; filename: string; mime: string }> {
         const f = await this.row(userId, id);
@@ -74,6 +91,7 @@ export class DocumentService {
     // once by the Python service and kept next to the file.
     async preview(userId: string, id: string): Promise<Buffer> {
         const f = await this.row(userId, id);
+        if (f.kind === "file") throw new DocumentError("This file has no preview — download it instead", 415);
         const prefix = f.s3_key.slice(0, f.s3_key.lastIndexOf("/") + 1);
         try {
             return await this.read(prefix + PREVIEW_FILE);

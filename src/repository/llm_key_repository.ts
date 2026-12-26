@@ -52,11 +52,6 @@ export class LLMKeyRepository {
         return rows[0] ?? null;
     }
 
-    async count(userId: string): Promise<number> {
-        const { rows } = await this.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM user_llm_keys WHERE user_id = $1`, [userId]);
-        return rows[0]?.n ?? 0;
-    }
-
     async create(userId: string, k: LLMKeyInput): Promise<LLMKeyRow> {
         const { rows } = await this.db.query<LLMKeyRow>(
             `INSERT INTO user_llm_keys (id, user_id, kind, label, base_url, api_key_enc, key_hint, models, default_model, enabled, last_verified_at)
@@ -65,6 +60,11 @@ export class LLMKeyRepository {
             [randomUUID(), userId, k.kind, k.label, k.base_url, k.api_key_enc, k.key_hint, JSON.stringify(k.models), k.default_model, k.enabled]
         );
         return rows[0];
+    }
+
+    async count(userId: string): Promise<number> {
+        const { rows } = await this.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM user_llm_keys WHERE user_id = $1`, [userId]);
+        return rows[0]?.n ?? 0;
     }
 
     async update(userId: string, id: string, k: LLMKeyInput, verified: boolean): Promise<LLMKeyRow | null> {
