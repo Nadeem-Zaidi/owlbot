@@ -25,6 +25,8 @@ export type ChatRunOptions = {
     toolPacks?: string[];
     // Tools added on top of the run's tool set (the SDK caller's own; they win on a name clash).
     extraTools?: ToolDefinition[];
+    // Privacy router: tools get real values, their results go back masked.
+    privacy?: { reveal(args: Record<string, any>): Record<string, any>; conceal(output: unknown): unknown };
 };
 
 

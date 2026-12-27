@@ -1,10 +1,13 @@
+// Shared with the Owl Bot server (coding tasks from chat): this file, diff.ts
+// and permissions.ts are copied to src/core/code_tasks/shared by
+// `npm run sync:code-tools` and must only import Node's own modules.
+//
 // The tools owlbot-code gives the model: look around a project, read, search,
 // edit and write files, and run commands — all inside one folder (the
 // project root) and, for edits and commands, only with the user's approval.
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import type { LocalTools } from "../index";
 import { changeSummary } from "./diff";
 import type { Permissions } from "./permissions";
 
@@ -21,6 +24,15 @@ export type Approval = {
 };
 // true: go ahead. false: the user said no.
 export type Approver = (a: Approval) => Promise<boolean>;
+
+// The SDK's LocalTools shape (kept here so this file stands alone).
+export type CodingTool = {
+    description: string;
+    parameters?: { type: "object"; properties?: Record<string, unknown>; required?: string[] };
+    parallel?: boolean;
+    run(args: any, ctx: { callId: string; signal?: AbortSignal }): unknown | Promise<unknown>;
+};
+export type CodingTools = Record<string, CodingTool>;
 
 // Folders nobody wants listed or searched.
 export const IGNORED = new Set([".git", "node_modules", "dist", "build", "out", ".next", ".nuxt", "coverage", "__pycache__", ".venv", "venv", ".turbo", ".cache", "target", ".idea", ".vscode"]);
@@ -110,9 +122,14 @@ export type ToolOptions = {
     permissions?: Permissions;
     // The plan changed (update_plan).
     onPlan?: (steps: PlanStep[]) => void;
+    // The environment commands run with (default: this process's). The server
+    // passes a minimal one, so a repository's scripts never see its secrets.
+    env?: NodeJS.ProcessEnv;
+    // false: no run_command tool at all.
+    commands?: boolean;
 };
 
-export function codingTools(o: ToolOptions): LocalTools {
+export function codingTools(o: ToolOptions): CodingTools {
     const { root } = o;
     const ask = async (a: Approval) => {
         if (o.yes || (a.kind === "edit" && o.autoEdit)) return true;
@@ -120,7 +137,7 @@ export function codingTools(o: ToolOptions): LocalTools {
     };
     const activity = (line: string) => o.onActivity?.(line);
 
-    return {
+    const tools: CodingTools = {
         list_files: {
             description: "Lists the files and folders in a folder of the project (skips .git, node_modules, build output). Start here to find your way around.",
             parallel: true,
@@ -337,15 +354,17 @@ export function codingTools(o: ToolOptions): LocalTools {
                 }
                 const seconds = Math.min(1800, Math.max(5, Math.round(Number(a.timeout_seconds) || 300)));
                 activity(`$ ${command}`);
-                return runCommand(command, root, seconds * 1000, ctx.signal);
+                return runCommand(command, root, seconds * 1000, ctx.signal, o.env);
             },
         },
     };
+    if (o.commands === false) delete (tools as Partial<CodingTools>).run_command;
+    return tools;
 }
 
-export function runCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<{ exit_code: number | null; timed_out?: true; stdout: string; stderr: string }> {
+export function runCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<{ exit_code: number | null; timed_out?: true; stdout: string; stderr: string }> {
     return new Promise((resolve) => {
-        const child = spawn(command, { cwd, shell: true, windowsHide: true, env: { ...process.env, CI: process.env.CI ?? "1", FORCE_COLOR: "0" } });
+        const child = spawn(command, { cwd, shell: true, windowsHide: true, env: { ...env, CI: env.CI ?? "1", FORCE_COLOR: "0" } });
         let stdout = "";
         let stderr = "";
         let timedOut = false;

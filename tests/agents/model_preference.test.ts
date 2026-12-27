@@ -108,7 +108,7 @@ describe("model source preference", () => {
     it("validates what is saved", async () => {
         const { reg, prefs } = registry([keyRow("k1"), keyRow("off", { enabled: false })]);
         await assert.rejects(reg.setPreference(U, { source: "everything" }), /Choose where/);
-        await assert.rejects(reg.setPreference(U, { source: "credits" }), /marketplace isn't available/);
+        await assert.rejects(reg.setPreference(U, { source: "credits" }), /Choose where/); // the marketplace was removed
         await assert.rejects(reg.setPreference(U, { source: "byok", defaultKeyId: "off" }), /Turn on/);
         await assert.rejects(reg.setPreference(U, { source: "byok", defaultKeyId: "nope" }), /wasn't found/);
         const saved = await reg.setPreference(U, { source: "byok", byokMode: "only", defaultKeyId: "k1" });

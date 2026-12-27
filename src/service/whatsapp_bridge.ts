@@ -6,7 +6,7 @@ import { KnowledgeBase } from "./knowledge_base";
 import { MessageService } from "./message_service";
 import { ModelRegistry } from "./model_registry";
 import { AgentRuntime } from "../core/runtime";
-import { ChatBridge, ChatCommands } from "../channels/core/chat_bridge";
+import { ChatBridge, ChatCommands, CodeCommands } from "../channels/core/chat_bridge";
 import { AgentDirectory } from "../channels/core/chat_adapter";
 import { WhatsAppAdapter, whatsappLinkStore } from "../channels/whatsapp_adapter";
 
@@ -26,6 +26,7 @@ type BridgeDeps = {
     agents?: AgentDirectory;
     files?: (userId: string, fileId: string) => Promise<{ buffer: Buffer; filename: string; mime: string }>;
     commands?: ChatCommands;
+    code?: CodeCommands;
 };
 
 // WhatsApp on top of the generic ChatBridge (linking, commands, documents,
@@ -48,6 +49,7 @@ export class WhatsAppBridge extends ChatBridge {
             agents: deps.agents,
             files: deps.files,
             commands: deps.commands,
+            code: deps.code,
         });
         this.channel = deps.channel;
         this.repo = deps.repo;

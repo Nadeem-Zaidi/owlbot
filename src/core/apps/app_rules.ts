@@ -21,7 +21,7 @@ const MAX_CODE_CHARS = 300_000;
 // add new pages here too), plus names worth keeping for later.
 const RESERVED = new Set([
     "admin", "agents", "apps", "billing", "chathome", "credits", "developer", "join", "local-knowledge", "models",
-    "native-agents", "pipelines", "reminders", "search", "settings", "skills", "studio", "usage",
+    "code-tasks", "native-agents", "pipelines", "reminders", "search", "settings", "skills", "studio", "usage",
     "api", "assets", "healthz", "readyz", "metrics", "index", "favicon", "static", "public",
     "login", "logout", "signin", "signup", "sign-in", "sign-up", "auth", "account", "home", "help", "docs", "support", "terms", "privacy",
 ]);

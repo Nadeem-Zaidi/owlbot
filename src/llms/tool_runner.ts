@@ -1,4 +1,4 @@
-import { ToolSource } from "../interfaces/illm";
+import { ChatRunOptions, ToolSource } from "../interfaces/illm";
 import { LLMMessage } from "../types/llm_message";
 import { ToolContext, ToolDefinition } from "../types/type";
 
@@ -46,6 +46,18 @@ export function withExtraTools(source: ToolSource, extra: ToolDefinition[] = [])
             const tool = byName.get(name);
             return tool ? tool.execute(args, ctx) : source.executeTool(name, args, ctx);
         },
+    };
+}
+
+// The tools a provider's loop uses for a run: the base set plus the caller's
+// own tools, the run's tool packs, and the privacy router's masking.
+export function runToolset(base: ToolSource, run?: ChatRunOptions): ToolSource {
+    const tools = withToolPacks(withExtraTools(base, run?.extraTools), run?.toolPacks);
+    const privacy = run?.privacy;
+    if (!privacy) return tools;
+    return {
+        getAll: () => tools.getAll(),
+        executeTool: async (name, args, ctx) => privacy.conceal(await tools.executeTool(name, privacy.reveal(args), ctx)),
     };
 }
 

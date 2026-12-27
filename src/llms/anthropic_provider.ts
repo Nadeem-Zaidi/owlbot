@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { ToolLoopGuard } from "./tool_loop_guard";
-import { runToolCalls, ToolCallRequest, withToolPacks, withExtraTools } from "./tool_runner";
+import { runToolCalls, ToolCallRequest, runToolset } from "./tool_runner";
 import { ChatRunOptions, ILLM, ToolSource } from "../interfaces/illm";
 import { ContentPart, FileInput, ImageBase64Content, ImageUrlContent, LLMMessage, TextContent, Tool } from "../types/llm_message";
 import { LLMResponse } from "../types/llm_response";
@@ -285,7 +285,7 @@ export class AnthropicProvider implements ILLM {
         run?: ChatRunOptions
     ): AsyncGenerator<LLMMessage, void, unknown> {
         const activeModel = model ?? this.config.model;
-        const toolset: ToolSource = withToolPacks(withExtraTools(run?.tools ?? this.tools, run?.extraTools), run?.toolPacks);
+        const toolset: ToolSource = runToolset(run?.tools ?? this.tools, run);
         // save the incoming message
         await this.messageService.runTransaction(sessionId, messages);
         //load the user message for the current session Id

@@ -1390,6 +1390,151 @@ export const migration_20261229100000: Migration = {
   ]
 };
 
+export const migration_20261230100000: Migration = {
+  version: "20261230100000",
+  description: "Privacy router, self-improving agents (feedback, test cases, proposals), coding tasks from chat",
+  up: [
+    // Privacy router: per-user policy; each chat's placeholder vault (encrypted).
+    `CREATE TABLE IF NOT EXISTS privacy_settings (
+      user_id        TEXT PRIMARY KEY,
+      mode           TEXT NOT NULL DEFAULT 'off',
+      local_provider TEXT,
+      off_detectors  JSONB NOT NULL DEFAULT '[]',
+      custom_terms   JSONB NOT NULL DEFAULT '[]',
+      updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `ALTER TABLE sessions ADD COLUMN IF NOT EXISTS privacy_vault TEXT`,
+
+    // Self-improving agents.
+    `CREATE TABLE IF NOT EXISTS agent_feedback (
+      id          TEXT PRIMARY KEY,
+      agent_id    TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      user_id     TEXT NOT NULL,
+      session_id  TEXT,
+      rating      SMALLINT NOT NULL,
+      question    TEXT NOT NULL,
+      answer      TEXT NOT NULL,
+      comment     TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_agent_feedback_agent ON agent_feedback(agent_id, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS agent_test_cases (
+      id           TEXT PRIMARY KEY,
+      agent_id     TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      user_id      TEXT NOT NULL,
+      input        TEXT NOT NULL,
+      expectation  TEXT NOT NULL,
+      feedback_id  TEXT,
+      enabled      BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_agent_test_cases_agent ON agent_test_cases(agent_id)`,
+    `CREATE TABLE IF NOT EXISTS agent_improvements (
+      id                TEXT PRIMARY KEY,
+      agent_id          TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      user_id           TEXT NOT NULL,
+      status            TEXT NOT NULL,
+      old_instructions  TEXT NOT NULL,
+      new_instructions  TEXT,
+      rationale         TEXT,
+      before            JSONB,
+      after             JSONB,
+      error             TEXT,
+      created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      decided_at        TIMESTAMPTZ
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_agent_improvements_agent ON agent_improvements(agent_id, created_at DESC)`,
+    `ALTER TABLE agents ADD COLUMN IF NOT EXISTS auto_improve BOOLEAN NOT NULL DEFAULT FALSE`,
+
+    // Coding tasks from chat: connected GitHub repos and the tasks run on them.
+    `CREATE TABLE IF NOT EXISTS code_repos (
+      id              TEXT PRIMARY KEY,
+      user_id         TEXT NOT NULL,
+      name            TEXT NOT NULL,
+      repo            TEXT NOT NULL,
+      token_enc       TEXT NOT NULL,
+      default_branch  TEXT NOT NULL DEFAULT 'main',
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (user_id, name)
+    )`,
+    `CREATE TABLE IF NOT EXISTS code_tasks (
+      id          TEXT PRIMARY KEY,
+      user_id     TEXT NOT NULL,
+      repo_id     TEXT NOT NULL REFERENCES code_repos(id) ON DELETE CASCADE,
+      number      INTEGER NOT NULL,
+      prompt      TEXT NOT NULL,
+      status      TEXT NOT NULL,
+      branch      TEXT,
+      pr_number   INTEGER,
+      pr_url      TEXT,
+      summary     TEXT,
+      diff_stat   TEXT,
+      error       TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (user_id, number)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_code_tasks_user ON code_tasks(user_id, number DESC)`,
+  ],
+  down: [
+    `DROP TABLE IF EXISTS code_tasks`,
+    `DROP TABLE IF EXISTS code_repos`,
+    `ALTER TABLE agents DROP COLUMN IF EXISTS auto_improve`,
+    `DROP TABLE IF EXISTS agent_improvements`,
+    `DROP TABLE IF EXISTS agent_test_cases`,
+    `DROP TABLE IF EXISTS agent_feedback`,
+    `ALTER TABLE sessions DROP COLUMN IF EXISTS privacy_vault`,
+    `DROP TABLE IF EXISTS privacy_settings`,
+  ]
+};
+
+export const migration_20261231100000: Migration = {
+  version: "20261231100000",
+  description: "Remove the model marketplace; its developer API keys become api_keys (the SDK's sk-owl keys keep working)",
+  up: [
+    // Keep the keys (renamed); drop what only credits used.
+    `DO $$ BEGIN
+       IF to_regclass('public.market_api_keys') IS NOT NULL AND to_regclass('public.api_keys') IS NULL THEN
+         ALTER TABLE market_api_keys RENAME TO api_keys;
+       END IF;
+     END $$`,
+    `CREATE TABLE IF NOT EXISTS api_keys (
+      id            UUID PRIMARY KEY,
+      user_id       TEXT NOT NULL,
+      name          TEXT NOT NULL,
+      key_hash      TEXT NOT NULL UNIQUE,
+      key_prefix    TEXT NOT NULL,
+      key_last4     TEXT NOT NULL,
+      disabled      BOOLEAN NOT NULL DEFAULT false,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+      last_used_at  TIMESTAMPTZ
+    )`,
+    `ALTER TABLE api_keys DROP COLUMN IF EXISTS limit_nanos`,
+    `ALTER TABLE api_keys DROP COLUMN IF EXISTS usage_nanos`,
+    `DROP INDEX IF EXISTS idx_market_api_keys_user`,
+    `CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id, created_at DESC)`,
+    `DROP TABLE IF EXISTS market_discovered CASCADE`,
+    `DROP TABLE IF EXISTS market_provider_stats CASCADE`,
+    `DROP TABLE IF EXISTS market_offers CASCADE`,
+    `DROP TABLE IF EXISTS market_models CASCADE`,
+    `DROP TABLE IF EXISTS market_providers CASCADE`,
+    `DROP TABLE IF EXISTS market_favorites CASCADE`,
+    `DROP TABLE IF EXISTS market_orders CASCADE`,
+    `DROP TABLE IF EXISTS market_ledger CASCADE`,
+    `DROP TABLE IF EXISTS market_wallets CASCADE`,
+    // Users who chose "marketplace credits" are asked again where their models come from.
+    `UPDATE user_settings SET model_source = NULL, model_source_set_at = NULL WHERE model_source = 'credits'`,
+  ],
+  // The marketplace's data can't be brought back; only the keys table is renamed back.
+  down: [
+    `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS limit_nanos BIGINT`,
+    `ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS usage_nanos BIGINT NOT NULL DEFAULT 0`,
+    `DROP INDEX IF EXISTS idx_api_keys_user`,
+    `ALTER TABLE api_keys RENAME TO market_api_keys`,
+    `CREATE INDEX IF NOT EXISTS idx_market_api_keys_user ON market_api_keys(user_id, created_at DESC)`,
+  ]
+};
+
 export const migrations: Migration[] = [
 
   migration_20260607120000,
@@ -1430,5 +1575,7 @@ export const migrations: Migration[] = [
   migration_20261226100000,
   migration_20261227100000,
   migration_20261228100000,
-  migration_20261229100000
+  migration_20261229100000,
+  migration_20261230100000,
+  migration_20261231100000
 ];

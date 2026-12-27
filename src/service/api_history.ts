@@ -174,7 +174,15 @@ export function csvRows(c: Conversation): string[] {
 }
 
 export class ApiHistory {
+    // Puts back what the privacy router masked (set from main.ts).
+    reveal?: (sessionId: string, userId: string, rows: LLMMessage[]) => Promise<LLMMessage[]>;
+
     constructor(private deps: Deps) {}
+
+    private async rows(sessionId: string, userId: string): Promise<LLMMessage[]> {
+        const rows = await this.deps.messages.loadMessages(sessionId, userId);
+        return this.reveal ? this.reveal(sessionId, userId, rows) : rows;
+    }
 
     async list(userId: string, o: ListOptions = {}) {
         const limit = Math.min(PAGE_MAX, Math.max(1, Math.round(Number(o.limit) || 20)));
@@ -185,7 +193,7 @@ export class ApiHistory {
     async get(userId: string, id: string, includeTools = false): Promise<Conversation> {
         const s = await this.deps.sessions.apiSession(userId, id);
         if (!s) throw new HistoryError("Conversation not found.", 404);
-        return { ...summary(s), messages: toTranscript(await this.deps.messages.loadMessages(id, userId), includeTools) };
+        return { ...summary(s), messages: toTranscript(await this.rows(id, userId), includeTools) };
     }
 
     async delete(userId: string, id: string): Promise<void> {
@@ -202,7 +210,7 @@ export class ApiHistory {
             const page = await this.deps.sessions.apiSessionsPage(userId, { ...filters, limit: Math.min(50, EXPORT_MAX_CONVERSATIONS - count), after });
             for (const s of page.sessions) {
                 count++;
-                yield { ...summary(s), messages: toTranscript(await this.deps.messages.loadMessages(s.id, userId), includeTools) };
+                yield { ...summary(s), messages: toTranscript(await this.rows(s.id, userId), includeTools) };
             }
             if (!page.next) return;
             after = page.next;

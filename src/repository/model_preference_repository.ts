@@ -2,9 +2,8 @@ import { IDatabaseAdapter } from "../database/idatabaseadapter";
 
 // Where a user's models come from by default:
 //   "platform" — the app's models, counted toward the plan
-//   "credits"  — marketplace models, paid from credits
 //   "byok"     — the user's own API keys, billed by their provider
-export type ModelSource = "platform" | "credits" | "byok";
+export type ModelSource = "platform" | "byok";
 // "preferred": own keys are the default, app models can still be picked.
 // "only": app models are never used for this user.
 export type ByokMode = "preferred" | "only";
@@ -16,7 +15,7 @@ export type ModelPreference = {
     setAt: Date | null;
 };
 
-export const MODEL_SOURCES: ModelSource[] = ["platform", "credits", "byok"];
+export const MODEL_SOURCES: ModelSource[] = ["platform", "byok"];
 export const BYOK_MODES: ByokMode[] = ["preferred", "only"];
 
 export const NO_PREFERENCE: ModelPreference = { source: null, byokMode: "preferred", defaultKeyId: null, setAt: null };
@@ -38,7 +37,7 @@ export class ModelPreferenceRepository implements ModelPreferenceStore {
             `SELECT model_source, byok_mode, default_key_id, model_source_set_at FROM user_settings WHERE user_id = $1`, [userId]);
         const r = rows[0];
         if (!r) return { ...NO_PREFERENCE };
-        return { source: r.model_source, byokMode: r.byok_mode ?? "preferred", defaultKeyId: r.default_key_id, setAt: r.model_source_set_at };
+        return { source: MODEL_SOURCES.includes(r.model_source as ModelSource) ? r.model_source : null, byokMode: r.byok_mode ?? "preferred", defaultKeyId: r.default_key_id, setAt: r.model_source_set_at };
     }
 
     async set(userId: string, p: Omit<ModelPreference, "setAt">): Promise<ModelPreference> {

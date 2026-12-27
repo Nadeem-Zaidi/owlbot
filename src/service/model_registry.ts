@@ -13,10 +13,6 @@ import { LLMConfig } from "../types/lmconfig";
 import { LLMMessage } from "../types/llm_message";
 import { decryptSecret, encryptSecret } from "./agents/secrets";
 import { assertPublicUrl, publicFetch } from "./agents/url_guard";
-import type { MarketplaceService } from "../core/marketplace/marketplace_service";
-import { WalletLLM } from "../core/marketplace/wallet_llm";
-import { FailoverLLM } from "../core/marketplace/failover_llm";
-import type { Route } from "../core/marketplace/router";
 import { BYOK_MODES, ByokMode, MODEL_SOURCES, ModelPreference, ModelPreferenceStore, ModelSource, NO_PREFERENCE, isOnlyOwn } from "../repository/model_preference_repository";
 
 // Every place that runs a model (web chat, agents, WhatsApp) asks this
@@ -24,7 +20,6 @@ import { BYOK_MODES, ByokMode, MODEL_SOURCES, ModelPreference, ModelPreferenceSt
 // each user's own keys (BYOK), so one id names any choice:
 //   "openai" / "anthropic"   — the server's keys (count toward the plan)
 //   "key:<uuid>"             — the user's own key (never counts toward the plan)
-//   "market"                 — marketplace models, paid from credits
 // The user's model-source preference decides which of these is used when
 // nothing more specific was chosen, and (in "only own keys" mode) which are
 // allowed at all. A default on the user's own keys never quietly turns into
@@ -122,14 +117,10 @@ type Deps = {
     messageService: MessageService;
     tools: LLMTool;
     fileStore?: IFileStore;
-    // The model marketplace (OpenRouter models paid from the user's credits).
-    marketplace?: MarketplaceService;
     // Where each user's models come from by default. Without it every user
     // behaves as "platform" (the app's models).
     preferences?: ModelPreferenceStore;
 };
-
-export const MARKET_PROVIDER = "market";
 
 export class ModelRegistry {
     private cache = new Map<string, { stamp: number; llm: ILLM }>();
@@ -162,9 +153,9 @@ export class ModelRegistry {
             defaultModel: k.default_model && k.models.includes(k.default_model) ? k.default_model : k.models[0],
             models: k.models.map((m) => ({ id: m, label: modelLabel(m) })),
         }));
-        const [market, pref] = await Promise.all([this.marketOption(userId).catch(() => null), this.preference(userId)]);
+        const pref = await this.preference(userId);
         const onlyOwn = isOnlyOwn(pref);
-        const providers = onlyOwn ? own : [...platform, ...own, ...(market ? [market] : [])];
+        const providers = onlyOwn ? own : [...platform, ...own];
         // The default the picker starts on; when it can't be used (e.g. no key
         // turned on) the picker says why instead of quietly using app models.
         let defaultProvider: string | null = this.deps.defaultProvider;
@@ -187,10 +178,9 @@ export class ModelRegistry {
     async setPreference(userId: string, body: any) {
         if (!this.deps.preferences) throw new RegistryError("Model preferences aren't available on this server", 404);
         const source = body?.source as ModelSource;
-        if (!MODEL_SOURCES.includes(source)) throw new RegistryError("Choose where your models come from: platform, credits or byok");
+        if (!MODEL_SOURCES.includes(source)) throw new RegistryError("Choose where your models come from: platform or byok");
         const byokMode = (body?.byokMode ?? "preferred") as ByokMode;
         if (!BYOK_MODES.includes(byokMode)) throw new RegistryError("byokMode must be preferred or only");
-        if (source === "credits" && !this.deps.marketplace?.enabled) throw new RegistryError("The model marketplace isn't available on this server");
         let defaultKeyId: string | null = null;
         if (source === "byok" && body?.defaultKeyId) {
             const key = await this.deps.repo.get(userId, String(body.defaultKeyId));
@@ -215,7 +205,6 @@ export class ModelRegistry {
             problem,
             options: {
                 platform: this.deps.platform.size > 0,
-                credits: !!this.deps.marketplace?.enabled,
                 keys: keys.map((k) => ({ id: k.id, label: k.label, kind: k.kind })),
             },
         };
@@ -232,67 +221,7 @@ export class ModelRegistry {
             }
             return { provider: KEY_PREFIX + key.id, model: null };
         }
-        if (pref.source === "credits") {
-            const m = this.deps.marketplace;
-            if (!m?.enabled) throw new RegistryError("You chose marketplace credits, but the marketplace isn't available on this server. Change where your models come from in Settings.", 409);
-            if (!(await m.favorites(userId)).length) {
-                throw new RegistryError("You chose marketplace credits, but haven't added a model yet. Add one on the Models page, or change where your models come from.", 409);
-            }
-            return { provider: MARKET_PROVIDER, model: null };
-        }
         return { provider: this.deps.defaultProvider, model: null };
-    }
-
-    // The user's marketplace models (added from the Models page), if any.
-    private async marketOption(userId: string): Promise<ProviderOption | null> {
-        const m = this.deps.marketplace;
-        if (!m?.enabled) return null;
-        const ids = await m.favorites(userId);
-        if (!ids.length) return null;
-        const models = await Promise.all(ids.map(async (id) => ({ id, label: (await m.catalog.get(id).catch(() => null))?.name ?? id })));
-        return { id: MARKET_PROVIDER, label: "Marketplace · credits", kind: MARKET_PROVIDER, byok: false, defaultModel: ids[0], models };
-    }
-
-    // A marketplace model for a chat turn, billed to the user's credits.
-    private async resolveMarket(userId: string, model: string | null | undefined, strict: boolean): Promise<Resolved | null> {
-        const m = this.deps.marketplace;
-        if (!m?.enabled) {
-            if (strict) throw new RegistryError("The model marketplace isn't available on this server", 404);
-            return null;
-        }
-        const known = async (id: string | null | undefined) => !!id && !!(await m.catalog.get(id).catch(() => null));
-        let chosen: string | null = model ?? null;
-        if (chosen && !(await known(chosen))) {
-            if (strict) throw new RegistryError(`Model "${chosen}" isn't in the marketplace`);
-            chosen = null;
-        }
-        // No (valid) model given: the user's first marketplace model still offered.
-        if (!chosen) {
-            for (const id of await m.favorites(userId)) if (await known(id)) { chosen = id; break; }
-        }
-        if (!chosen) {
-            if (strict) throw new RegistryError("Pick a marketplace model on the Models page first");
-            return null;
-        }
-        const modelId = chosen;
-        const { messageService, tools } = this.deps;
-        // One provider per route: Claude through the native Claude provider,
-        // everything else (OpenAI, Google, DeepInfra, Groq, OpenRouter…) OpenAI-compatible.
-        const build = (route: Route): ILLM => {
-            const config: LLMConfig = {
-                model: route.upstreamModel, models: [route.upstreamModel],
-                temperature: Number(process.env.LLM_TEMPERATURE ?? 0.7),
-                maxTokens: route.kind === "anthropic" ? Number(process.env.ANTHROPIC_MAX_TOKENS ?? 64000) : Number(process.env.BYOK_MAX_TOKENS ?? 8192),
-            };
-            const inner = route.kind === "anthropic"
-                ? new AnthropicProvider(route.apiKey, config, messageService, tools)
-                : new OpenAICompatibleProvider(route.apiKey, route.baseUrl, config, messageService, tools, "marketplace");
-            return new WalletLLM(inner, m, route, modelId);
-        };
-        const failover = new FailoverLLM(modelId, (sessionId) => m.routes(modelId, sessionId), build, m.router);
-        // Paid from credits, so it doesn't count toward the plan's token quota.
-        const llm = new UsageTrackingLLM(failover, this.deps.usage, { keyId: null });
-        return { llm, provider: MARKET_PROVIDER, model: chosen, byok: true };
     }
 
     // ── picking a model for a request ──
@@ -325,7 +254,6 @@ export class ModelRegistry {
 
     // One provider exactly as named; null when it can't be used (non-strict).
     private async resolveExact(userId: string, providerId: string, model: string | null | undefined, strict: boolean): Promise<Resolved | null> {
-        if (providerId === MARKET_PROVIDER) return this.resolveMarket(userId, model, strict);
         if (providerId.startsWith(KEY_PREFIX)) {
             const key = await this.deps.repo.get(userId, providerId.slice(KEY_PREFIX.length));
             if (key && usable(key)) {

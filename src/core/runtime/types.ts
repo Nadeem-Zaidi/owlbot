@@ -6,7 +6,7 @@ import type { RunLimits } from "../../llms/tool_loop_guard";
 // Where a turn came from. Every surface (web app, WhatsApp, schedules, …)
 // runs turns through the same AgentRuntime; the channel only changes small
 // things such as whether a human is there to answer approval prompts.
-export type RunChannel = "web" | "whatsapp" | "telegram" | "schedule" | "pipeline" | "api";
+export type RunChannel = "web" | "whatsapp" | "telegram" | "schedule" | "pipeline" | "api" | "code";
 
 // One user turn to run in a session.
 export type RunRequest = {
@@ -41,7 +41,7 @@ export type RunRequest = {
 
 // What a session's turn runs on, after resolving its agent and model.
 export type RunTarget =
-    | { kind: "chat"; llm: ILLM; model: string; run?: { kbScope?: string; toolPacks?: string[]; systemPrompt?: string } }
+    | { kind: "chat"; llm: ILLM; model: string; run?: ChatRunOptions }
     | { kind: "agent"; llm: ILLM; model: string; run: ChatRunOptions; agentId: string }
     | { kind: "native"; llm: ILLM; model: string; run?: undefined; agentId: string };
 

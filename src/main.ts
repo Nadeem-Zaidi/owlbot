@@ -49,7 +49,8 @@ import { createStudioHookRouter, createStudioRouter } from "./routes/studio_rout
 import { AppRepository } from "./repository/app_repository";
 import { AppService } from "./core/apps/app_service";
 import { createAppRouter } from "./routes/app_routes";
-import type { ChatCommands } from "./channels/core/chat_bridge";
+import type { ChatCommands, CodeCommands } from "./channels/core/chat_bridge";
+import { isOwner } from "./service/agents/owner";
 import { AutomationRepository } from "./repository/automation_repository";
 import { AutomationDeps, AutomationService } from "./core/automations/automation_service";
 import { createAutomationTools } from "./core/automations/automation_tools";
@@ -105,15 +106,23 @@ import { ChannelLinkRepository } from "./repository/channel_link_repository";
 import { TelegramManager } from "./service/telegram_manager";
 import { ChannelControlHub } from "./channels/core/channel_control";
 import { createTelegramRouter } from "./routes/telegram_routes";
-import { MarketplaceService } from "./core/marketplace/marketplace_service";
-import { MarketRepository } from "./repository/market_repository";
-import { MarketCatalogRepository } from "./repository/market_catalog_repository";
-import { createMarketApiRouter } from "./core/marketplace/api_v1";
+import { ApiKeyService } from "./core/api_keys/api_key_service";
+import { ApiKeyRepository } from "./repository/api_key_repository";
+import { createApiKeyRouter } from "./routes/api_key_routes";
 import { createSdkRouter } from "./routes/sdk_routes";
 import { createApiHistoryRouter } from "./routes/api_history_routes";
 import { ApiHistory } from "./service/api_history";
+import { PrivacyService } from "./core/privacy/privacy_service";
+import { ImproveService } from "./core/improve/improve_service";
+import { CodeTaskService } from "./core/code_tasks/code_task_service";
+import { githubApi } from "./core/code_tasks/git";
+import { CodeTaskRepository } from "./repository/code_task_repository";
+import { createCodeTaskRouter } from "./routes/code_task_routes";
+import { ImprovementRepository } from "./repository/improvement_repository";
+import { createImproveRouter } from "./routes/improve_routes";
+import { PrivacyRepository } from "./repository/privacy_repository";
+import { createPrivacyRouter } from "./routes/privacy_routes";
 import { ClientToolBroker } from "./core/client_tools/client_tools";
-import { createMarketRouter } from "./routes/market_routes";
 import { SessionSummaryRepository } from "./repository/session_summary_repository";
 dotenv.config();
 
@@ -202,10 +211,8 @@ async function wa() {
     const usageRepo = new UsageRepository(db);
     // Subscriptions (Razorpay) and the monthly token quota of each plan.
     const billing = new BillingService(new BillingRepository(db));
-    // Model marketplace (OpenRouter models, prepaid credits, developer API).
-    const marketplace = new MarketplaceService(new MarketRepository(db), undefined, { catalogRepo: new MarketCatalogRepository(db) });
-    await marketplace.init();
-    billing.paymentHook = (payment) => marketplace.onRazorpayPayment(payment);
+    // Developer API keys (sk-owl-…) for the SDK and owlbot-code.
+    const apiKeys = new ApiKeyService(new ApiKeyRepository(db));
     UsageTrackingLLM.quotaGate = (userId) => billing.checkAllowed(userId);
     console.log(`[billing] payments ${billing.paymentsEnabled ? "on" : "off (no Razorpay keys)"}; quotas ${process.env.BILLING_ENABLED === "true" ? "enforced" : "not enforced (BILLING_ENABLED != true)"}`);
     for (const [id, llm] of providers) providers.set(id, new UsageTrackingLLM(llm, usageRepo));
@@ -219,7 +226,6 @@ async function wa() {
         messageService: chatMessageService,
         tools: toolRegistry,
         fileStore: s3Client,
-        marketplace,
         preferences: new ModelPreferenceRepository(db),
     });
     const knowledgeBase = new KnowledgeBase(s3Client, embedder, vectorDb);
@@ -298,8 +304,17 @@ async function wa() {
     // process and server through Redis when REDIS_URL is set.
     const events = new EventBus(redis, redisSubscriber);
     await events.start();
+    // Privacy router: masks sensitive data, or keeps it on the local model.
+    const privacyService = new PrivacyService({
+        repo: new PrivacyRepository(db),
+        localProviders: async (userId) => (await modelRegistry.listFor(userId)).providers
+            .filter((p) => p.kind === "gemma" || p.kind === "ollama")
+            .map((p) => ({ id: p.id, label: p.label })),
+        setTitle: (sessionId, userId, title) => chatMessageService.updateTitle(sessionId, userId, title),
+    });
     const runtime = new AgentRuntime({
         events,
+        privacy: privacyService,
         messageService: chatMessageService,
         providers,
         defaultProvider,
@@ -313,6 +328,8 @@ async function wa() {
     chatRoutes.billing = billing;
     chatRoutes.registry = modelRegistry;
     chatRoutes.runtime = runtime;
+    chatRoutes.privacy = privacyService;
+    apiHistory.reveal = (sessionId, userId, rows) => privacyService.reveal(sessionId, userId, rows);
     const storageRoutes = new StorageRoutes(s3Client, embedder, knowledgeBase);
 
     // WhatsApp is turned on/off in Server settings (stored in Postgres; .env
@@ -338,6 +355,11 @@ async function wa() {
         list: async (userId) => (studioService ? studioService.commands(userId) : []),
         run: async (userId, command, input) => (studioService ? studioService.runCommand(userId, command, input) : null),
     };
+    // Coding tasks (/code …) in WhatsApp and Telegram; created further down (it needs notifications).
+    let codeTasks: CodeTaskService | null = null;
+    const codeCommands: CodeCommands = {
+        command: async (userId, cmd, arg) => (codeTasks ? codeTasks.command(userId, cmd, arg) : null),
+    };
     const whatsappRepo = new WhatsAppRepository(db);
     const settingsService = new SettingsService(new SettingsRepository(db));
     await settingsService.seedFromEnv();
@@ -356,6 +378,7 @@ async function wa() {
             agents: agentDirectory,
             files: loadGeneratedFile,
             commands: studioCommands,
+            code: codeCommands,
         }),
     });
     await whatsappManager.init();
@@ -378,6 +401,7 @@ async function wa() {
             agents: agentDirectory,
             files: loadGeneratedFile,
             commands: studioCommands,
+            code: codeCommands,
         }),
     });
     await telegramManager.init();
@@ -411,8 +435,6 @@ async function wa() {
     // Safe on several servers (each slot is claimed atomically); turn off with
     // SCHEDULER_ENABLED=false to run it only on chosen instances.
     if (hostsJobs && process.env.SCHEDULER_ENABLED !== "false") agentScheduler.start();
-    // Nightly check of what each provider offers (new models → the owner's Discover list).
-    if (hostsJobs && process.env.MARKET_SYNC_ENABLED !== "false") marketplace.sync?.start();
     agentScheduler.useRuntime(runtime);
     const agentRoutes = new AgentRoutes(agentService);
     agentRoutes.setScheduler(agentScheduler);
@@ -448,6 +470,41 @@ async function wa() {
     };
     if (hostsJobs && process.env.SCHEDULER_ENABLED !== "false") automationService.start();
 
+    // Coding tasks from chat: a repo, a task → a pull request to review and merge.
+    const codeTaskRepo = new CodeTaskRepository(db);
+    // Tasks run in the process that hosts jobs; one left running by a restart can't continue.
+    if (hostsJobs) void codeTaskRepo.failInterrupted().catch(() => {});
+    codeTasks = new CodeTaskService({
+        repo: codeTaskRepo,
+        github: githubApi(),
+        runtime,
+        session: async (userId, title) => (await chatMessageService.createSession(userId, "pipeline", title)).id,
+        notify: notifyLinkedApp,
+        isOwner,
+        workRoot: process.env.CODE_TASKS_DIR || undefined,
+        commands: process.env.CODE_TASKS_COMMANDS !== "off",
+    });
+
+    // Self-improving agents: feedback → test cases → proposed instruction changes.
+    const improveService = new ImproveService({
+        repo: new ImprovementRepository(db),
+        agents: {
+            get: (agentId, userId) => agentRepo.getAgent(agentId, userId),
+            agentIdForSession: (sessionId, userId) => agentRepo.sessionAgentId(sessionId, userId),
+            runOnce: (agent, userId, sessionId, prompt, signal) => agentService.runOnce(agent, userId, sessionId, prompt, signal),
+        },
+        sessions: {
+            create: async (userId, title) => (await chatMessageService.createSession(userId, "pipeline", title)).id,
+            remove: (sessionId, userId) => chatMessageService.deleteSession(sessionId, userId),
+        },
+        model: async (userId) => {
+            const r = await modelRegistry.resolve(userId);
+            return { llm: r.llm, model: r.model };
+        },
+        notify: notifyLinkedApp,
+    });
+    if (hostsJobs && process.env.SCHEDULER_ENABLED !== "false") improveService.startScheduler();
+
     // Agent Studio: visual agent projects, run by the workflow engine.
     studioService = new StudioService(new StudioRepository(db), agentRepo, agentService, pipelineService, chatMessageService);
     if (hostsJobs && process.env.SCHEDULER_ENABLED !== "false") studioService.start();
@@ -468,12 +525,15 @@ async function wa() {
         { path: "/api/local-commands", router: createLocalCommandRouter(localCommands) },
         { path: "/api/billing", router: createBillingRouter(billing) },
         { path: "/api/llm-keys", router: createLLMKeyRouter(modelRegistry) },
+        { path: "/api/privacy", router: createPrivacyRouter(privacyService) },
+        { path: "/api/improve", router: createImproveRouter(improveService) },
+        { path: "/api/code-tasks", router: createCodeTaskRouter(codeTasks) },
         { path: "/api/model-preference", router: createModelPreferenceRouter(modelRegistry) },
         { path: "/api/artifacts", router: createArtifactRouter(artifactRepo) },
         { path: "/api/memory", router: createMemoryRouter(memoryService) },
         { path: "/api/skills", router: createSkillRouter(skillService) },
         { path: "/api/documents", router: createDocumentRouter(documentService) },
-        { path: "/api/market", router: createMarketRouter(marketplace) },
+        { path: "/api/api-keys", router: createApiKeyRouter(apiKeys) },
         // SDK conversation history for the Developer API page (signed in).
         { path: "/api/sdk-history", router: createApiHistoryRouter(apiHistory) },
         { path: "/api/studio", router: createStudioRouter(studioService) },
@@ -485,12 +545,10 @@ async function wa() {
         { path: "/api/telegram", router: createTelegramRouter(chatMessageService, telegramLinks, telegramControl, settingsService) },
     ], [
         { path: "/api/billing/webhook", router: createBillingWebhookRouter(billing) },
-        // Developer API (its own sk-owl-… keys, not the app login).
-        { path: "/api/v1", router: createMarketApiRouter(marketplace) },
-        // The Owl Bot SDK (same sk-owl-… keys): models and agents as the key's owner.
+        // The Owl Bot SDK (sk-owl-… keys, not the app login): models and agents as the key's owner.
         { path: "/api/sdk", router: createSdkRouter({
-            authenticate: (token) => marketplace.authenticate(token),
-            touchKey: (id) => marketplace.touchKey(id),
+            authenticate: (token) => apiKeys.authenticate(token),
+            touchKey: (id) => apiKeys.touch(id),
             runtime,
             messages: chatMessageService,
             models: modelRegistry,
@@ -527,10 +585,10 @@ async function wa() {
         agentScheduler.stop();
         studioService?.stop();
         automationService.stop();
+        improveService.stop();
         channelHub.stop();
         await whatsappManager.stop().catch(() => {});
         await telegramManager.stop().catch(() => {});
-        await marketplace.close().catch(() => {});
         await gateway.close(Number(process.env.SHUTDOWN_GRACE_MS ?? 25_000));
         await Promise.allSettled([closeRedis(), db.disconnect()]);
         process.exit(0);

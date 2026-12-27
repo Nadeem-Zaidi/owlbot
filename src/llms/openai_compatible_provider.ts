@@ -1,6 +1,6 @@
 import { ChatRunOptions, ILLM, ToolSource } from "../interfaces/illm";
 import { ToolLoopGuard } from "./tool_loop_guard";
-import { runToolCalls, ToolCallRequest, withToolPacks, withExtraTools } from "./tool_runner";
+import { runToolCalls, ToolCallRequest, runToolset } from "./tool_runner";
 import { ContentPart, FileInput, ImageBase64Content, ImageUrlContent, LLMMessage, TextContent, Tool } from "../types/llm_message";
 import { LLMResponse } from "../types/llm_response";
 import { LLMConfig } from "../types/lmconfig";
@@ -230,7 +230,7 @@ export class OpenAICompatibleProvider implements ILLM {
 
     async *chatStream(messages: LLMMessage[], userId: string, sessionId: string, _apiKey: string, signal: AbortSignal, model?: string, run?: ChatRunOptions): AsyncGenerator<LLMMessage, void, unknown> {
         const activeModel = model ?? this.config.model;
-        const toolset: ToolSource = withToolPacks(withExtraTools(run?.tools ?? this.tools, run?.extraTools), run?.toolPacks);
+        const toolset: ToolSource = runToolset(run?.tools ?? this.tools, run);
 
         // Re-checked on every request: a hostname could start resolving to a
         // private address after the key was saved.

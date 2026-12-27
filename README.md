@@ -88,6 +88,32 @@ WhatsApp ──────▶ channel ──▶ WhatsApp bridge ─┘         
   Razorpay calls `POST /api/billing/webhook` (no Firebase auth, signature
   checked on the raw body; event ids de-duplicated). Create the Razorpay
   plans once with `npm run billing:create-plans`.
+- **Privacy router** (`core/privacy/`, Settings → Privacy): per user, off /
+  mask / local. *Mask* swaps emails, phone, Aadhaar, PAN, card, IFSC numbers,
+  API keys and the user's own terms for placeholders (`[EMAIL_1]`) before a
+  cloud model sees them. Tools get the real values, their output is masked
+  again, and the user sees real values (placeholders are put back as the
+  reply streams). Each chat's placeholder map is stored encrypted in
+  `sessions.privacy_vault`. *Local* answers sensitive chats on the user's
+  Ollama model (the chat then stays local). If that model is gone, the turn
+  is masked; it never falls back to a cloud model unmasked. Agents keep their
+  model and are masked.
+- **Self-improving agents** (`core/improve/`, the agent's Improve tab):
+  every 👍/👎 on an agent's answer becomes a test case. An improvement run
+  ("Improve now", or hourly with auto-improve on after new 👎) scores the
+  agent, asks the owner's default model for revised instructions, and scores
+  them. It proposes the change only if more tests pass and none regress. The
+  owner approves, rejects or undoes it; nothing changes without approval.
+- **Coding tasks** (`core/code_tasks/`, the Code tasks page, `/code` in
+  WhatsApp/Telegram): the owlbot-code tools run on this server against a
+  fresh clone. The agent works on `owlbot/task-N-…`, the branch is pushed and
+  a PR opened, and the user gets `/diff`, `/merge` (squash) and `/close`. Only
+  `OWNER_EMAILS` can connect a repository (token encrypted). Commands are
+  limited to build/test ones (plus the repo's `.owlbot/settings.json`) and
+  run with no server secrets in their environment; `CODE_TASKS_COMMANDS=off`
+  allows editing only. `CODE_TASKS_DIR` sets where clones go. The tools
+  are copied from the SDK: edit `sdk/typescript/src/code/`, then run
+  `npm run sync:code-tools` (a test checks the copies match).
 - **Sign-in**: Firebase. The API requires a verified phone number on the
   token (`REQUIRE_VERIFIED_PHONE`, default on), matching the sign-up flow.
 

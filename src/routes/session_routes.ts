@@ -50,6 +50,8 @@ export class ChatMessages extends BaseRouter<MessageService> {
     // Runs every chat turn (shared with WhatsApp and schedules). Set from
     // main.ts; built from the fields above when not set (tests).
     runtime?: AgentRuntime;
+    // Puts back the values the privacy router masked in stored messages.
+    privacy?: { reveal<T>(sessionId: string, userId: string, value: T): Promise<T> };
 
     private getRuntime(): AgentRuntime {
         return this.runtime ??= new AgentRuntime({
@@ -113,7 +115,8 @@ export class ChatMessages extends BaseRouter<MessageService> {
             const isSessionValid: boolean = await this.service.isSessionValid(sessionId as string, req.user!.sub);
             if (!isSessionValid) throw new SessionValidationError();
 
-            const sessions = await this.service.loadMessages(sessionId as string, req.user!.sub);
+            const stored = await this.service.loadMessages(sessionId as string, req.user!.sub);
+            const sessions = this.privacy ? await this.privacy.reveal(String(sessionId), req.user!.sub, stored) : stored;
             return res.status(200).json(sessions);
         }));
         this.router.post("/new_session", this.asyncHandler(async (req, res) => {
@@ -248,6 +251,8 @@ export class ChatMessages extends BaseRouter<MessageService> {
                 // Local commands (desktop app) and keep-alives while a tool runs long.
                 "local_command_request",
                 "heartbeat",
+                // Privacy router: what was masked, or that a local model answered.
+                "privacy",
             ]);
 
             for await (const chunk of prepared.stream(abortController.signal)) {

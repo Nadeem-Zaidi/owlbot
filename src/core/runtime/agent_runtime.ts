@@ -15,6 +15,7 @@ import { iterateInContext, logger, metrics } from "../../infra/observability";
 import { EventBus } from "../../infra/events/event_bus";
 import { isAbort, LaneFullError, LaneTimeoutError, SessionLanes } from "./session_lanes";
 import { CollectedReply, RunChannel, RunRequest, RunTarget } from "./types";
+import type { PrivacyService, PrivacyTurn } from "../privacy/privacy_service";
 
 export type AgentRuntimeDeps = {
     messageService: MessageService;
@@ -31,6 +32,8 @@ export type AgentRuntimeDeps = {
     apiKey?: string;
     // Live events to the web app (run started/finished → the sidebar updates).
     events?: EventBus;
+    // Masks sensitive data or keeps it on a local model (core/privacy).
+    privacy?: PrivacyService;
 };
 
 // A resolved turn, ready to stream. `prepare()` does everything that can be
@@ -73,16 +76,42 @@ export class AgentRuntime {
         if (!(await this.deps.messageService.isSessionValid(String(req.sessionId), req.userId))) {
             throw new SessionValidationError();
         }
-        const input = this.deps.kb && req.input ? await withAttachmentText(req.input, req.kbScope ?? req.userId, this.deps.kb) : req.input;
-        const target = await this.resolveTarget(req);
+        let input = this.deps.kb && req.input ? await withAttachmentText(req.input, req.kbScope ?? req.userId, this.deps.kb) : req.input;
+        let target = await this.resolveTarget(req);
         if ("blocked" in target) return target;
+
+        const privacy = this.deps.privacy && input ? await this.deps.privacy.begin(req.userId, String(req.sessionId), input) : null;
+        if (privacy) {
+            ({ target, input } = await this.applyPrivacy(req, target, privacy));
+            await privacy.save();
+        }
         const runId = randomUUID();
+        const ready = target;
+        const message = input;
         return {
             runId,
-            target,
-            input,
-            stream: (signal) => this.stream(runId, req, target, input, signal),
+            target: ready,
+            input: message,
+            stream: (signal) => (privacy ? privacy.wrap(this.stream(runId, req, ready, message, signal)) : this.stream(runId, req, ready, message, signal)),
         };
+    }
+
+    // Sensitive data in a plain chat goes to the local model when the user
+    // chose that (and one is set up); otherwise it is masked. Agents keep
+    // their own model, so their turns are masked.
+    private async applyPrivacy(req: RunRequest, target: RunTarget, privacy: PrivacyTurn): Promise<{ target: RunTarget; input: LLMMessage }> {
+        const local = privacy.wantsLocal;
+        if (local && target.kind === "chat") {
+            // Strict: a missing local model must not fall back to the cloud default unmasked.
+            const routed = await this.resolveTarget({ ...req, provider: local, model: null, strictModel: true }).catch(() => null);
+            if (routed && !("blocked" in routed) && routed.kind === "chat") {
+                const input = privacy.useLocal();
+                return { target: { ...routed, run: { ...routed.run, privacy: privacy.tools } }, input };
+            }
+        }
+        const input = privacy.useMask();
+        if (target.run) target.run.privacy = privacy.tools;
+        return { target, input };
     }
 
     // Runs a turn and returns the whole reply (WhatsApp, schedules).

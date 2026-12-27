@@ -26,6 +26,13 @@ export type ChatBridgeDeps = {
     files?: (userId: string, fileId: string) => Promise<{ buffer: Buffer; filename: string; mime: string }>;
     // Agent Studio projects started by a command ("/triage <text>").
     commands?: ChatCommands;
+    // Coding tasks: /code, /tasks, /diff, /merge, /close, /cancel, /repos.
+    code?: CodeCommands;
+};
+
+export type CodeCommands = {
+    // The reply, or null when the command isn't a coding one.
+    command(userId: string, cmd: string, arg: string): Promise<string | null>;
 };
 
 export type ChatCommands = {
@@ -90,6 +97,7 @@ export class ChatBridge {
             "/model — switch between ChatGPT and Claude",
             ...(this.deps.agents ? ["/agents — chat with one of your agents"] : []),
             ...(this.deps.commands ? ["/flows — your Agent Studio commands"] : []),
+            ...(this.deps.code ? ["/code <task> — a coding task on your repo, as a pull request (/tasks, /diff, /merge, /close)"] : []),
             `/unlink — disconnect this ${this.adapter.id === "whatsapp" ? "number" : "chat"}`,
             "",
             "Send a PDF or document to add it to your knowledge base. Send a photo to ask about it.",
@@ -249,9 +257,12 @@ export class ChatBridge {
                 if (this.deps.commands) return this.listFlows(link);
                 return this.reply(chatId, `I don't know that command.\n\n${this.help}`);
 
-            default:
+            default: {
+                const coded = this.deps.code ? await this.deps.code.command(link.userId, cmd, arg) : null;
+                if (coded !== null) return this.reply(chatId, coded);
                 if (this.deps.commands && (await this.runFlow(link, cmd.slice(1), arg))) return;
                 return this.reply(chatId, `I don't know that command.\n\n${this.help}`);
+            }
         }
     }
 

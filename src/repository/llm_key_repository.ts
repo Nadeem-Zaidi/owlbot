@@ -8,7 +8,7 @@ export type LLMKeyKind = "openai" | "anthropic" | "openai_compatible";
 export type LLMKeyRow = {
     id: string;
     user_id: string;
-    kind: LLMKeyKind;
+    kind: LLMKeyKind; //LLMKeyKind = "openai" | "anthropic" | "openai_compatible";
     label: string;
     base_url: string | null;
     api_key_enc: string;
