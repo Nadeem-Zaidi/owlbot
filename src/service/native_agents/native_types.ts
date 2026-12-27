@@ -1,7 +1,6 @@
 import { NativeAgentInput, NativeProvider } from "../../repository/native_agent_repository";
 import { TokenCounts } from "../../repository/usage_repository";
 import type { LLMKeyRow } from "../../repository/llm_key_repository";
-import type { ModelPreference } from "../../repository/model_preference_repository";
 
 // What the provider needs to build its agent object.
 export type NativeAgentSpec = Omit<NativeAgentInput, "provider" | "icon">;
@@ -126,11 +125,10 @@ export interface NativeBackend {
 // A user's own API key, decrypted, for building a backend on it.
 export type OwnKeyRef = { id: string; apiKey: string; baseUrl: string | null; models: string[]; stamp: number };
 
-// The user's own keys and model-source preference (the ModelRegistry).
+// The user's own keys (the ModelRegistry).
 export interface NativeKeySource {
     listOwnKeys(userId: string): Promise<LLMKeyRow[]>;
     ownKey(userId: string, keyId: string): Promise<{ row: LLMKeyRow; apiKey: string } | null>;
-    preference(userId: string): Promise<ModelPreference>;
 }
 
 // Which provider's agents a saved key can run: OpenAI and Anthropic keys,

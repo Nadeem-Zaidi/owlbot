@@ -10,7 +10,7 @@ import { existsSync, promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { Conversation, Owl, OwlError, type StreamEvent } from "../index";
+import { Conversation, Owl, OwlError, type ModelInfo, type StreamEvent } from "../index";
 import { codingTools, type Approval, type PlanStep } from "./tools";
 import { Permissions } from "./permissions";
 
@@ -23,11 +23,11 @@ const HELP = `owlbot-code — a coding agent for the folder you run it in
 Usage: owlbot-code [options] [prompt]
 
 Options:
-  -m, --model <id>      model to use (see /models; default: your Owl Bot default)
+  -m, --model <id>      model to use (see /models; default: the app's default model)
   -a, --agent <id>      talk to one of your Owl Bot agents instead of a model
   -p, --print           answer the prompt, print the reply and exit
       --auto-edit       edit files without asking (commands still ask)
-      --yes             never ask — only in a throwaway folder or container
+      --auto, --yes     never ask (same as /mode auto) — use on committed code
                         (deny rules in settings still apply)
       --max-rounds <n>  tool rounds per answer (1–200, default ${DEFAULT_MAX_ROUNDS})
       --max-minutes <n> minutes per answer (1–180, default ${DEFAULT_MAX_MINUTES})
@@ -42,8 +42,16 @@ Settings: .owlbot/settings.json in the project and in your home folder —
   allow: commands that run without asking (simple commands only, * = anything);
   deny: commands that never run. Answer "a" at a prompt to add a command to allow.
 
-In the chat: /help, /new (fresh conversation), /model <id>, /models, /permissions, /exit.
+In the chat: /help, /new (fresh conversation), /models, /model <number or id>,
+  /mode [ask|edits|auto] (how much it asks; /auto for short), /permissions, /exit.
 Ctrl+C stops the current answer; Ctrl+C again (or Ctrl+D) quits.`;
+
+type Mode = "ask" | "edits" | "auto";
+const MODES: Record<Mode, string> = {
+    ask: "ask — every edit and command asks first",
+    edits: "edits — file edits run without asking, commands ask",
+    auto: "auto — edits and commands run without asking",
+};
 
 type Args = { model?: string; agent?: string; print: boolean; autoEdit: boolean; yes: boolean; cwd: string; baseUrl?: string; prompt: string; maxRounds: number; maxMinutes: number };
 
@@ -67,7 +75,7 @@ export function parseArgs(argv: string[]): Args | "help" {
         else if (v === "-a" || v === "--agent") a.agent = next();
         else if (v === "-p" || v === "--print") a.print = true;
         else if (v === "--auto-edit") a.autoEdit = true;
-        else if (v === "--yes") a.yes = true;
+        else if (v === "--yes" || v === "--auto") a.yes = true;
         else if (v === "--max-rounds") a.maxRounds = whole(next(), v, 200);
         else if (v === "--max-minutes") a.maxMinutes = whole(next(), v, 180);
         else if (v === "--cwd") a.cwd = path.resolve(next());
@@ -154,10 +162,12 @@ async function main(): Promise<number> {
 
     // One question at a time, even when tools run together.
     let queue = Promise.resolve();
-    let autoEdit = opts.autoEdit || permissions.autoEdit;
+    // ask: every edit and command asks; edits: edits don't ask, commands do;
+    // auto: nothing asks. "deny" rules in settings still block commands in every mode.
+    let mode: Mode = opts.yes ? "auto" : opts.autoEdit || permissions.autoEdit ? "edits" : "ask";
     const approve = (a: Approval) => {
         const next = queue.then(async () => {
-            if (a.kind === "edit" && autoEdit) return true;
+            if (mode === "auto" || (a.kind === "edit" && mode === "edits")) return true;
             if (!process.stdin.isTTY) {
                 line(yellow(`✗ ${a.title} — not approved (no terminal to ask in; use --auto-edit or --yes)`));
                 return false;
@@ -168,7 +178,7 @@ async function main(): Promise<number> {
             const answer = (await ask(`${choices} › `, running?.signal))?.trim().toLowerCase() ?? "";
             atLineStart = true;
             const always = answer === "a" || answer === "always";
-            if (a.kind === "edit" && always) { autoEdit = true; return true; }
+            if (a.kind === "edit" && always) { mode = "edits"; line(dim("Mode: edits — file edits won't ask again (/mode to change).")); return true; }
             if (remember && always) {
                 const file = await permissions.remember(a.detail).catch(() => null);
                 if (file) line(dim(`Saved to ${path.relative(root, file)} — it runs without asking from now on.`));
@@ -182,13 +192,16 @@ async function main(): Promise<number> {
 
     const showPlan = (steps: PlanStep[]) => line(steps.map((s) =>
         s.status === "done" ? green(`  ✓ ${s.step}`) : s.status === "in_progress" ? bold(cyan(`  ▸ ${s.step}`)) : dim(`  ○ ${s.step}`)).join("\n"));
-    const tools = codingTools({ root, approve, yes: opts.yes, permissions, onPlan: showPlan, onActivity: (l) => line(dim(`● ${l}`)) });
+    const tools = codingTools({ root, approve, permissions, onPlan: showPlan, onActivity: (l) => line(dim(`● ${l}`)) });
     const limits = { maxRounds: opts.maxRounds, maxMinutes: opts.maxMinutes };
     const instructions = await projectContext(root);
     let model = opts.model;
+    // Set when a model is picked by its number in /models (the same model can be on the app and on a key).
+    let provider: string | undefined;
+    let listed: ModelInfo[] = [];
     const start = (): Conversation => opts.agent
         ? owl.agents.conversation({ agent: opts.agent, tools, limits })
-        : owl.conversation({ model, instructions, tools, limits });
+        : owl.conversation({ model, provider, instructions, tools, limits });
     let convo = start();
     let firstAgentTurn = true;
 
@@ -231,7 +244,7 @@ async function main(): Promise<number> {
 
     if (!opts.print) {
         console.log(`${bold("Owl Code")} ${dim(`· ${root}`)}`);
-        console.log(dim(opts.agent ? `agent ${opts.agent}` : `model ${model ?? "your default"} · /help for commands`));
+        console.log(dim(opts.agent ? `agent ${opts.agent}` : `model ${model ?? "the app's default"} · mode ${mode} · /help for commands`));
     }
     const ok = opts.prompt ? await turn(opts.prompt) : true;
     if (!interactive) { rl.close(); return ok ? 0 : 1; }
@@ -250,23 +263,48 @@ async function main(): Promise<number> {
         if (t === "/permissions") {
             line(`${bold("Run without asking:")} ${permissions.allow.join(", ") || dim("none")}`);
             line(`${bold("Never run:")} ${permissions.deny.join(", ") || dim("none")}`);
-            line(`${bold("Edits:")} ${autoEdit ? "without asking" : "ask each time"}`);
+            line(`${bold("Mode:")} ${MODES[mode]}`);
             line(dim("Change them in .owlbot/settings.json (this project) or ~/.owlbot/settings.json (all projects)."));
             continue;
         }
         if (t === "/new") { convo = start(); firstAgentTurn = true; line(dim("New conversation.")); continue; }
-        if (t === "/models") {
+        const [cmd, ...rest] = t.split(/\s+/);
+        const arg = rest.join(" ");
+        if (cmd === "/mode" || cmd === "/auto") {
+            const want = cmd === "/auto" ? "auto" : arg.toLowerCase();
+            if (!want) { line(`${bold("Mode:")} ${MODES[mode]}\n${dim("Change with /mode ask | edits | auto")}`); continue; }
+            if (!(want in MODES)) { line(yellow(`Unknown mode "${want}" — use ask, edits or auto.`)); continue; }
+            mode = want as Mode;
+            line(`${bold("Mode:")} ${MODES[mode]}`);
+            if (mode === "auto") line(yellow("  Edits and commands now run without asking (\"deny\" rules still apply). Use it on code that's committed in git."));
+            continue;
+        }
+        if (cmd === "/models" && !arg) {
             try {
                 const list = await owl.models.list();
-                for (const m of list.models) line(`${m.model === (model ?? list.default?.model) ? green("●") : " "} ${m.model} ${dim(`${m.provider_label}${m.source === "own_key" ? " · your key" : ""}`)}`);
+                listed = list.models;
+                const cur = model ? { model, provider } : { model: list.default?.model ?? undefined, provider: list.default?.provider };
+                listed.forEach((m, i) => {
+                    const on = m.model === cur.model && (!cur.provider || m.provider === cur.provider) && (cur.provider || listed.findIndex((x) => x.model === m.model) === i);
+                    line(`${on ? green("●") : " "} ${String(i + 1).padStart(2)}. ${m.model} ${dim(m.provider_label)}`);
+                });
+                line(dim("Switch with /model <number> (or /model <id>)."));
             } catch (err) { line(red(`✗ ${(err as Error).message}`)); }
             continue;
         }
-        if (t.startsWith("/model")) {
+        if (cmd === "/model" || cmd === "/models") {
             if (opts.agent) { line(yellow("Talking to an agent: it uses its own model.")); continue; }
-            model = t.slice(6).trim() || undefined;
+            const n = /^\d+$/.test(arg) ? Number(arg) : NaN;
+            if (!Number.isNaN(n)) {
+                const m = listed[n - 1];
+                if (!m) { line(yellow(listed.length ? `No model #${n} — run /models.` : "Run /models first, then /model <number>.")); continue; }
+                model = m.model; provider = m.provider;
+            } else {
+                model = arg || undefined; provider = undefined;
+            }
             convo = start();
-            line(dim(`Model: ${model ?? "your default"} (new conversation)`));
+            const label = provider ? listed.find((m) => m.provider === provider)?.provider_label : null;
+            line(dim(`Model: ${model ?? "the app's default"}${label ? ` (${label})` : ""} — new conversation`));
             continue;
         }
         if (t.startsWith("/")) { line(yellow(`Unknown command ${t} — /help lists them.`)); continue; }

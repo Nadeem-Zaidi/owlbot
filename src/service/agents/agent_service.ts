@@ -122,11 +122,8 @@ export class AgentService {
             localCommands: { canUse: isOwner(email) && !!this.deps.localCommandTool },
             email: { enabled: !!this.deps.email?.enabled, maxRecipients: MAX_RECIPIENTS, accountEmail: email ?? null },
             providers,
-            // "Default" on an agent means the default of whoever runs it
-            // (their model-source preference); this is the viewer's.
+            // No provider on an agent = the app's default model.
             defaultProvider: listed ? listed.defaultProvider : this.deps.defaultProvider,
-            defaultProblem: listed?.defaultProblem ?? null,
-            preference: listed?.preference ?? null,
         };
     }
 
@@ -680,10 +677,8 @@ export class AgentService {
     }
 
     // ── running ──
-    // The provider/model an agent uses. No provider = the runner's default
-    // (their model-source preference). A provider/key that disappeared (e.g.
-    // the user deleted their key) falls back to that default — for someone
-    // on their own keys, another own key or an error, never the app's models.
+    // The provider/model an agent uses. No provider = the app's default model,
+    // and so does a provider/key that disappeared (e.g. a deleted key).
     // `forUserId`: who is chatting. A workspace agent runs as (and is billed
     // to) that person; a personal agent as its creator.
     async resolveLLM(agent: AgentRow, forUserId?: string): Promise<{ llm: ILLM; model: string }> {

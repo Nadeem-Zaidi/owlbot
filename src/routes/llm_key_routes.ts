@@ -28,17 +28,3 @@ export function createLLMKeyRouter(registry: ModelRegistry): Router {
     }));
     return r;
 }
-
-// /api/model-preference — where the signed-in user's models come from by
-// default (app plan, marketplace credits or own keys). Asked once after
-// sign-in; changeable in Settings.
-export function createModelPreferenceRouter(registry: ModelRegistry): Router {
-    const r = Router();
-    const uid = (req: Request) => req.user!.sub;
-    r.get("/", h(async (req, res) => res.json(await registry.preferenceOverview(uid(req)))));
-    r.put("/", h(async (req, res) => {
-        await registry.setPreference(uid(req), req.body);
-        res.json(await registry.preferenceOverview(uid(req)));
-    }));
-    return r;
-}

@@ -33,7 +33,7 @@ export type SdkDeps = {
     touchKey?(id: string): Promise<void>;
     runtime: Pick<AgentRuntime, "prepare">;
     messages: { createSession(userId: string, source: "api", title?: string): Promise<{ id: string }> };
-    models: { listFor(userId: string): Promise<{ providers: ProviderOption[]; defaultProvider: string | null; defaultProblem: string | null }> };
+    models: { listFor(userId: string): Promise<{ providers: ProviderOption[]; defaultProvider: string | null }> };
     agents: { list(userId: string): Promise<{ id: string; name: string; icon: string; description: string; provider: string | null; model: string | null }[]> };
     nativeAgents?: { overview(userId: string): Promise<{ agents: { id: string; name: string; icon: string; description: string; provider: string; model: string; key_id?: string | null; active: boolean }[] }> };
     // Which agent a chat belongs to (null: not this user's chat).
@@ -203,7 +203,7 @@ export function createSdkRouter(deps: SdkDeps): Router {
         const list = await deps.models.listFor(req.ownerId!);
         res.json({
             default: list.defaultProvider ? { provider: list.defaultProvider, model: list.providers.find((p) => p.id === list.defaultProvider)?.defaultModel ?? null } : null,
-            problem: list.defaultProblem,
+            problem: null,
             models: list.providers.flatMap((p) => p.models.map((m) => ({
                 model: m.id, provider: p.id, provider_label: p.label, source: p.byok ? "own_key" : "app",
             }))),

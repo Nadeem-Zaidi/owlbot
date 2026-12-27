@@ -1,12 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-process.env.AGENT_SECRETS_KEY ??= "test-secrets-key-for-model-preference";
+process.env.AGENT_SECRETS_KEY ??= "test-secrets-key-for-own-keys";
 process.env.OWNER_EMAILS = "owner@example.com";
 
 import { ModelRegistry } from "../../src/service/model_registry";
 import { encryptSecret } from "../../src/service/agents/secrets";
-import { ModelPreference, ModelPreferenceStore, NO_PREFERENCE } from "../../src/repository/model_preference_repository";
 import { NativeAgentService, providerError } from "../../src/service/native_agents/native_agent_service";
 import { keyProvider } from "../../src/service/native_agents/native_types";
 import { FakeLLM } from "./fakes";
@@ -29,15 +28,7 @@ function keyRow(id: string, over: Record<string, unknown> = {}) {
     };
 }
 
-class MemoryPrefs implements ModelPreferenceStore {
-    map = new Map<string, ModelPreference>();
-    async get(u: string) { return this.map.get(u) ?? { ...NO_PREFERENCE }; }
-    async set(u: string, p: Omit<ModelPreference, "setAt">) { const v = { ...p, setAt: new Date() }; this.map.set(u, v); return v; }
-}
-
-function registry(keys: any[] = [], pref?: Partial<ModelPreference>) {
-    const prefs = new MemoryPrefs();
-    if (pref) prefs.map.set(U, { ...NO_PREFERENCE, ...pref });
+function registry(keys: any[] = []) {
     const repo = {
         list: async (u: string) => keys.filter((k) => k.user_id === u),
         get: async (u: string, id: string) => keys.find((k) => k.user_id === u && k.id === id) ?? null,
@@ -47,88 +38,47 @@ function registry(keys: any[] = [], pref?: Partial<ModelPreference>) {
         platform: new Map([["openai", platformLLM("openai", ["gpt-app"])]]) as any,
         defaultProvider: "openai" as any,
         repo: repo as any, usage: {} as any, messageService: {} as any, tools: {} as any,
-        preferences: prefs,
     });
-    return { reg, prefs, keys };
+    return { reg, keys };
 }
 
-describe("model source preference", () => {
-    it("uses the app's models when nothing was chosen (existing behaviour)", async () => {
+describe("app models by default, own keys when picked", () => {
+    it("uses the app's default model when nothing was picked", async () => {
         const { reg } = registry([keyRow("k1")]);
         const r = await reg.resolve(U);
         assert.equal(r.provider, "openai");
         assert.equal(r.byok, false);
         const list = await reg.listFor(U);
         assert.equal(list.defaultProvider, "openai");
-        assert.equal(list.preference.chosen, false);
+        // Both are offered: the app's models first, then the user's keys.
+        assert.deepEqual(list.providers.map((p) => [p.id, p.byok]), [["openai", false], ["key:k1", true]]);
     });
 
-    it("defaults to the user's own key when they chose own keys", async () => {
-        const { reg } = registry([keyRow("k1"), keyRow("k2")], { source: "byok", defaultKeyId: "k2" });
-        const r = await reg.resolve(U, null, null);
+    it("uses the user's key wherever they picked it", async () => {
+        const { reg } = registry([keyRow("k1"), keyRow("k2")]);
+        const r = await reg.resolve(U, "key:k2", "llama-3", true);
         assert.equal(r.provider, "key:k2");
         assert.equal(r.byok, true);
-        assert.equal((await reg.listFor(U)).defaultProvider, "key:k2");
+        assert.equal((await reg.resolve(U, "openai", "gpt-app", true)).provider, "openai");
     });
 
-    it("never quietly falls back to app models when no own key works", async () => {
-        const { reg } = registry([keyRow("k1", { enabled: false })], { source: "byok" });
-        await assert.rejects(reg.resolve(U), /none is turned on/);
-        // A stored choice whose key was turned off: no switch to the app's models either.
-        await assert.rejects(reg.resolve(U, "key:k1", null), /none is turned on/);
-        const list = await reg.listFor(U);
-        assert.equal(list.defaultProvider, null);
-        assert.match(list.defaultProblem ?? "", /none is turned on/);
-    });
-
-    it("moves a stale key choice to another own key, or to the app default for app users", async () => {
-        const own = registry([keyRow("k2")], { source: "byok" });
-        assert.equal((await own.reg.resolve(U, "key:gone", null)).provider, "key:k2");
-        const app = registry([keyRow("k2")], { source: "platform" });
-        assert.equal((await app.reg.resolve(U, "key:gone", null)).provider, "openai");
-    });
-
-    it("still lets 'preferred' users pick an app model explicitly", async () => {
-        const { reg } = registry([keyRow("k1")], { source: "byok", byokMode: "preferred" });
-        const r = await reg.resolve(U, "openai", "gpt-app", true);
-        assert.equal(r.provider, "openai");
-        assert.ok((await reg.listFor(U)).providers.some((p) => p.id === "openai"));
-    });
-
-    it("hides and refuses app models in 'only own keys' mode", async () => {
-        const { reg } = registry([keyRow("k1")], { source: "byok", byokMode: "only" });
-        const list = await reg.listFor(U);
-        assert.deepEqual(list.providers.map((p) => p.id), ["key:k1"]);
-        await assert.rejects(reg.resolve(U, "openai", "gpt-app", true), /only your own API keys/);
-        // A stored app choice (old agent, WhatsApp) runs on the own key instead.
-        assert.equal((await reg.resolve(U, "openai", "gpt-app")).provider, "key:k1");
-        await assert.rejects(reg.validateChoice(U, "openai", null), /only your own API keys/);
-    });
-
-    it("validates what is saved", async () => {
-        const { reg, prefs } = registry([keyRow("k1"), keyRow("off", { enabled: false })]);
-        await assert.rejects(reg.setPreference(U, { source: "everything" }), /Choose where/);
-        await assert.rejects(reg.setPreference(U, { source: "credits" }), /Choose where/); // the marketplace was removed
-        await assert.rejects(reg.setPreference(U, { source: "byok", defaultKeyId: "off" }), /Turn on/);
-        await assert.rejects(reg.setPreference(U, { source: "byok", defaultKeyId: "nope" }), /wasn't found/);
-        const saved = await reg.setPreference(U, { source: "byok", byokMode: "only", defaultKeyId: "k1" });
-        assert.deepEqual([saved.source, saved.byokMode, saved.defaultKeyId, saved.chosen], ["byok", "only", "k1", true]);
-        // Only-mode belongs to own keys: switching away resets it.
-        await reg.setPreference(U, { source: "platform", byokMode: "only" });
-        assert.equal((await prefs.get(U)).byokMode, "preferred");
-        // Own keys before adding any key is allowed (the user adds one next).
-        const empty = registry([]);
-        assert.equal((await empty.reg.setPreference(U, { source: "byok" })).source, "byok");
-        assert.match((await empty.reg.preferenceOverview(U)).problem ?? "", /none is turned on/);
+    it("refuses a missing or turned-off key when asked for exactly, and falls back to the app otherwise", async () => {
+        const { reg } = registry([keyRow("k1", { enabled: false })]);
+        await assert.rejects(reg.resolve(U, "key:k1", null, true), /removed or turned off/);
+        await assert.rejects(reg.validateChoice(U, "key:gone", null), /removed or turned off/);
+        // A stored choice that went stale (an old agent, WhatsApp): the app's default model.
+        const r = await reg.resolve(U, "key:k1", "llama-3");
+        assert.deepEqual([r.provider, r.model], ["openai", "gpt-app"]);
+        // A turned-off key isn't offered.
+        assert.deepEqual((await reg.listFor(U)).providers.map((p) => p.id), ["openai"]);
     });
 });
 
 describe("provider agents on the user's own key", () => {
-    function setup(opts: { pref?: Partial<ModelPreference>; keys?: any[]; appBackend?: boolean } = {}) {
+    function setup(opts: { keys?: any[]; appBackend?: boolean } = {}) {
         const rows: any[] = [];
         const built: { provider: string; keyId: string }[] = [];
         const keys = opts.keys ?? [keyRow("ka", { kind: "anthropic", base_url: null, label: "My Claude" })];
-        const pref = { ...NO_PREFERENCE, ...opts.pref };
         const backend = (tag: string) => ({
             provider: "anthropic", label: "Claude", hostsSessions: true, tag,
             features: { web: "search", sandbox: "container", browser: false, import: true },
@@ -148,7 +98,6 @@ describe("provider agents on the user's own key", () => {
         const keySource = {
             listOwnKeys: async () => keys.filter((k) => k.enabled),
             ownKey: async (_u: string, id: string) => { const row = keys.find((k) => k.id === id && k.enabled); return row ? { row, apiKey: "sk-own" } : null; },
-            preference: async () => pref,
         };
         const svc = new NativeAgentService({
             repo: repo as any,
@@ -167,19 +116,15 @@ describe("provider agents on the user's own key", () => {
         assert.equal(keyProvider({ kind: "openai_compatible", base_url: "https://openrouter.ai/api/v1" }), null);
     });
 
-    it("creates agents on the user's own key when their models come from own keys", async () => {
-        const { svc, rows, built } = setup({ pref: { source: "byok" } });
-        await svc.create(U, { provider: "anthropic", name: "Helper" });
-        assert.equal(rows[0].key_id, "ka");
-        assert.equal(rows[0].remote_agent_id, "agent_own_ka");
-        assert.deepEqual(built, [{ provider: "anthropic", keyId: "ka" }]);
-    });
-
-    it("uses the server's account by default for app-plan users, and on request", async () => {
-        const { svc, rows } = setup({ pref: { source: "platform" } });
+    it("uses the app's account by default, and the user's key when they pick it", async () => {
+        const { svc, rows, built } = setup();
         await svc.create(U, { provider: "anthropic", name: "A" });
         await svc.create(U, { provider: "anthropic", name: "B", key_id: "ka" });
         assert.deepEqual(rows.map((r) => r.key_id), [null, "ka"]);
+        assert.equal(rows[1].remote_agent_id, "agent_own_ka");
+        assert.deepEqual(built, [{ provider: "anthropic", keyId: "ka" }]);
+        const o: any = await svc.overview(U);
+        assert.equal(o.providers[0].defaultAccount, "app");
     });
 
     it("works with only an own key when the server has no account for that provider", async () => {
@@ -191,16 +136,9 @@ describe("provider agents on the user's own key", () => {
         await assert.rejects(svc.create(U, { provider: "anthropic", name: "B", key_id: "app" }), /isn't configured on this server/);
     });
 
-    it("refuses the server's account in 'only own keys' mode", async () => {
-        const { svc, rows } = setup({ pref: { source: "byok", byokMode: "only" } });
-        await assert.rejects(svc.create(U, { provider: "anthropic", name: "A", key_id: "app" }), /only your own API keys/);
-        rows.push({ id: "n1", user_id: U, provider: "anthropic", name: "Old", key_id: null, remote_agent_id: "agent_x" });
-        await assert.rejects(svc.agentForSession("chat", U), /only your own API keys/);
-    });
-
     it("errors (and never switches to the server's account) when the key is removed", async () => {
-        const { svc, rows, keys } = setup({ pref: { source: "byok" } });
-        await svc.create(U, { provider: "anthropic", name: "A" });
+        const { svc, rows, keys } = setup();
+        await svc.create(U, { provider: "anthropic", name: "A", key_id: "ka" });
         keys[0].enabled = false;
         await assert.rejects(svc.backendForAgent(rows[0]), /was removed or turned off/);
         const o: any = await svc.overview(U);
@@ -237,7 +175,7 @@ describe("provider agents on the user's own key", () => {
     }
 
     it("moves an agent from the app's account to the user's key and back", async () => {
-        const { svc, rows } = setup({ pref: { source: "platform" } });
+        const { svc, rows } = setup();
         const { removed, sessions } = movable(svc, rows);
         await svc.create(U, { provider: "anthropic", name: "A" });
         assert.equal(rows[0].key_id, null);
@@ -253,20 +191,18 @@ describe("provider agents on the user's own key", () => {
     });
 
     it("rescues an agent whose key was removed by moving it to the app's account", async () => {
-        const { svc, rows, keys } = setup({ pref: { source: "byok" } });
+        const { svc, rows, keys } = setup();
         const { removed } = movable(svc, rows);
-        await svc.create(U, { provider: "anthropic", name: "A" });
+        await svc.create(U, { provider: "anthropic", name: "A", key_id: "ka" });
         keys[0].enabled = false;
         await svc.update(U, "n1", { ...rows[0], key_id: "app" });
         assert.equal(rows[0].key_id, null);
         assert.deepEqual(removed, []); // the old key can't be reached, so nothing there is touched
     });
 
-    it("keeps app-account moves out in 'only own keys' mode, and linked agents where they are", async () => {
-        const { svc, rows } = setup({ pref: { source: "byok", byokMode: "only" } });
+    it("keeps linked agents on the account they were linked from", async () => {
+        const { svc, rows } = setup();
         movable(svc, rows);
-        await svc.create(U, { provider: "anthropic", name: "A" });
-        await assert.rejects(svc.update(U, "n1", { ...rows[0], key_id: "app" }), /only your own API keys/);
         rows.push({ id: "n9", user_id: U, provider: "anthropic", name: "Linked", key_id: "ka", imported: true, remote_agent_id: "agent_console" });
         await assert.rejects(svc.update(U, "n9", { key_id: "app" }), /stays on the account it was linked from/);
     });

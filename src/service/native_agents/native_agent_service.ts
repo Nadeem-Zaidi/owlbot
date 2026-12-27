@@ -14,7 +14,6 @@ import { codeFunctionsEnabled, isOwner } from "../agents/owner";
 import { runPython } from "../../protos/client";
 import { AgentCodeFunctionRow, AgentFunctionRow } from "../../repository/agent_repository";
 import { ToolDefinition } from "../../types/type";
-import { ModelPreference, isOnlyOwn } from "../../repository/model_preference_repository";
 import { ATTACHMENT_LIMITS, ApprovalAnswer, ApprovalRequest, NativeAgentSpec, NativeAttachment, NativeBackend, NativeKeySource, NativeTool, OwnKeyRef, cancelAnswer, keyProvider, safeName } from "./native_types";
 import type { GeneratedFileDto } from "../../core/documents/document_service";
 import { redis, redisSubscriber } from "../../infra/redis";
@@ -34,9 +33,8 @@ type Deps = {
     embed: EmbeddingProvider;
     // Regular agents' service: provider agents reuse its function validation.
     agents: AgentService;
-    // Users' own API keys and model-source preference. With both of these,
-    // a provider agent can run on the user's own key instead of the server's
-    // provider account.
+    // Users' own API keys. With this and ownBackend, a provider agent can run
+    // on the user's own key ("Runs on: My key") instead of the server's account.
     keys?: NativeKeySource;
     ownBackend?: (provider: NativeProvider, key: OwnKeyRef) => NativeBackend;
     // Where files an agent makes in its sandbox are kept for the user.
@@ -231,31 +229,21 @@ export class NativeAgentService {
         return out;
     }
 
-    // The user's model-source preference (null: none, or no preferences here).
-    private preference(userId: string): Promise<ModelPreference | null> {
-        return this.deps.keys?.preference(userId).catch(() => null) ?? Promise.resolve(null);
-    }
-
-    // The account a new agent goes on when the form doesn't say: the user's
-    // own key if their models come from their own keys, else the server's.
-    private defaultAccount(pref: ModelPreference | null, acc: ProviderAccounts): string | null {
-        if (pref?.source === "byok" || !acc.app) {
-            const preferred = acc.keys.find((k) => k.id === pref?.defaultKeyId) ?? acc.keys[0];
-            if (preferred) return preferred.id;
-        }
+    // The account a new agent goes on when the form doesn't say: the app's,
+    // or the user's first key for a provider the server has no account for.
+    private defaultAccount(acc: ProviderAccounts): string | null {
         return acc.app ? null : (acc.keys[0]?.id ?? null);
     }
 
     // The account named in a request: key_id "app"/null = the server's, a key
     // id = that own key; missing = the default.
     private async accountFrom(userId: string, provider: NativeProvider, raw: unknown): Promise<string | null> {
-        const [accounts, pref] = await Promise.all([this.accounts(userId), this.preference(userId)]);
+        const accounts = await this.accounts(userId);
         const acc = accounts.get(provider);
         if (!acc) throw new AgentError(`${label(provider)} isn't configured on this server — add your own ${label(provider)} API key in Settings → API keys to use it`);
-        const keyId = raw === undefined ? this.defaultAccount(pref, acc) : accountId(raw);
+        const keyId = raw === undefined ? this.defaultAccount(acc) : accountId(raw);
         if (keyId === null) {
             if (!acc.app) throw new AgentError(`${label(provider)} isn't configured on this server — pick one of your own keys`);
-            if (isOnlyOwn(pref)) throw new AgentError("You chose to use only your own API keys — pick one of your keys for this agent", 403);
             return null;
         }
         if (!acc.keys.some((k) => k.id === keyId)) throw new AgentError(`That key can't run ${label(provider)} agents — pick a ${label(provider)} key that's turned on`);
@@ -270,12 +258,12 @@ export class NativeAgentService {
     }
 
     async overview(userId: string, email?: string) {
-        const [accounts, pref, agents] = await Promise.all([this.accounts(userId), this.preference(userId), this.deps.repo.list(userId)]);
+        const [accounts, agents] = await Promise.all([this.accounts(userId), this.deps.repo.list(userId)]);
         const active = await this.activeProvider(userId, accounts);
         const keyLabel = new Map([...accounts.values()].flatMap((a) => a.keys.map((k) => [k.id, k.label] as const)));
         const providers = [];
         for (const [p, acc] of accounts) {
-            const defaultKeyId = this.defaultAccount(pref, acc);
+            const defaultKeyId = this.defaultAccount(acc);
             const b = acc.app ? this.backend(p) : await this.backendOn(userId, p, acc.keys[0].id).catch(() => null);
             if (!b) continue;
             providers.push({ id: p, label: b.label, models: b.models(), features: b.features, accounts: acc, defaultAccount: defaultKeyId ?? "app" });
@@ -288,7 +276,6 @@ export class NativeAgentService {
             // the app owner only; on their own key, anyone can link their own.
             canImport: isOwner(email) || hasOwnKey,
             canImportOnApp: isOwner(email),
-            onlyOwnKeys: isOnlyOwn(pref),
             providers,
             agents: agents.map((a) => ({
                 ...this.dto(a),
@@ -493,17 +480,12 @@ export class NativeAgentService {
         return { agent, remoteSessionId: link.remote_session_id };
     }
 
-    // Throws (409) when the agent's provider isn't the one switched on, and
-    // (403) for an agent on the server's account when the user chose to use
-    // only their own keys.
+    // Throws (409) when the agent's provider isn't the one switched on.
     async requireActive(userId: string, agent: NativeAgentRow): Promise<void> {
-        const [active, pref] = await Promise.all([this.activeProvider(userId), this.preference(userId)]);
+        const active = await this.activeProvider(userId);
         if (agent.provider !== active) {
             const name = label(agent.provider);
             throw new AgentError(`"${agent.name}" is a ${name} agent. Switch to ${name} on the Provider agents page to use it.`, 409);
-        }
-        if (!agent.key_id && isOnlyOwn(pref)) {
-            throw new AgentError(`"${agent.name}" runs on the app's ${label(agent.provider)} account, and you chose to use only your own API keys. Edit the agent and set “Runs on” to My key.`, 403);
         }
     }
 

@@ -1535,6 +1535,23 @@ export const migration_20261231100000: Migration = {
   ]
 };
 
+export const migration_20270101100000: Migration = {
+  version: "20270101100000",
+  description: "App models are the default for everyone; own API keys are picked per chat or agent (no model-source preference)",
+  up: [
+    `ALTER TABLE user_settings DROP COLUMN IF EXISTS model_source_set_at`,
+    `ALTER TABLE user_settings DROP COLUMN IF EXISTS default_key_id`,
+    `ALTER TABLE user_settings DROP COLUMN IF EXISTS byok_mode`,
+    `ALTER TABLE user_settings DROP COLUMN IF EXISTS model_source`,
+  ],
+  down: [
+    `ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS model_source TEXT CHECK (model_source IN ('platform', 'credits', 'byok'))`,
+    `ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS byok_mode TEXT NOT NULL DEFAULT 'preferred' CHECK (byok_mode IN ('preferred', 'only'))`,
+    `ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS default_key_id TEXT`,
+    `ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS model_source_set_at TIMESTAMPTZ`,
+  ]
+};
+
 export const migrations: Migration[] = [
 
   migration_20260607120000,
@@ -1577,5 +1594,6 @@ export const migrations: Migration[] = [
   migration_20261228100000,
   migration_20261229100000,
   migration_20261230100000,
-  migration_20261231100000
+  migration_20261231100000,
+  migration_20270101100000
 ];

@@ -77,8 +77,7 @@ import { createBillingRouter, createBillingWebhookRouter } from "./routes/billin
 import { closeRedis } from "./infra/redis";
 import { LLMKeyRepository } from "./repository/llm_key_repository";
 import { ModelRegistry } from "./service/model_registry";
-import { createLLMKeyRouter, createModelPreferenceRouter } from "./routes/llm_key_routes";
-import { ModelPreferenceRepository } from "./repository/model_preference_repository";
+import { createLLMKeyRouter } from "./routes/llm_key_routes";
 import { SettingsRepository } from "./repository/settings_repository";
 import { SettingsService } from "./service/settings_service";
 import { WhatsAppManager } from "./service/whatsapp_manager";
@@ -226,7 +225,6 @@ async function wa() {
         messageService: chatMessageService,
         tools: toolRegistry,
         fileStore: s3Client,
-        preferences: new ModelPreferenceRepository(db),
     });
     const knowledgeBase = new KnowledgeBase(s3Client, embedder, vectorDb);
     // What part of a chat's history each request carries: recent messages
@@ -528,7 +526,6 @@ async function wa() {
         { path: "/api/privacy", router: createPrivacyRouter(privacyService) },
         { path: "/api/improve", router: createImproveRouter(improveService) },
         { path: "/api/code-tasks", router: createCodeTaskRouter(codeTasks) },
-        { path: "/api/model-preference", router: createModelPreferenceRouter(modelRegistry) },
         { path: "/api/artifacts", router: createArtifactRouter(artifactRepo) },
         { path: "/api/memory", router: createMemoryRouter(memoryService) },
         { path: "/api/skills", router: createSkillRouter(skillService) },
