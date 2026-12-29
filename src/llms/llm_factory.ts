@@ -196,9 +196,12 @@ export class LLMFactory {
                 model,
                 models: LLMFactory.modelList(model, process.env[`${prefix}_MODELS`] ?? compatible.models),
                 temperature,
+                // Thinking models (deepseek-flash, Gemini) spend part of this
+                // on reasoning before the answer; 8k was often all used up
+                // thinking, leaving no reply.
                 maxTokens: process.env[`${prefix}_MAX_TOKENS`]
                     ? parseInt(process.env[`${prefix}_MAX_TOKENS`]!, 10)
-                    : 8192,
+                    : 32768,
             };
         }
 

@@ -155,6 +155,19 @@ export type ConversationRecord = ConversationSummary & { messages: TranscriptMes
 export type ConversationPage = { conversations: ConversationSummary[]; next_cursor: string | null };
 export type ExportFormat = "json" | "jsonl" | "csv" | "md";
 
+// A file saved to your Owl Bot cloud storage (the Storage page).
+export type StoredFile = { key: string; filename: string; folder: string; size: number; indexed: boolean };
+export type WordDocumentOptions = PerCall & {
+    title: string;
+    // The content, in Markdown (headings, lists, tables, bold…).
+    markdown: string;
+    subtitle?: string;
+    // Default: from the title. ".docx" is added.
+    filename?: string;
+    // Folder in your storage, e.g. "Owl Bot/Notes" (default "Owl Bot").
+    folder?: string;
+};
+
 export class OwlError extends Error {
     constructor(message: string, public status: number, public code: string) {
         super(message);
@@ -179,12 +192,16 @@ export class Owl {
     readonly models: Models;
     readonly files: Files;
     readonly conversations: Conversations;
+    readonly documents: Documents;
+    readonly storage: Storage;
 
     constructor(private options: ClientOptions = {}) {
         this.agents = new Agents(this);
         this.models = new Models(this);
         this.files = new Files(this);
         this.conversations = new Conversations(this);
+        this.documents = new Documents(this);
+        this.storage = new Storage(this);
     }
 
     // One message to a model; resolves with the whole reply.
@@ -369,6 +386,28 @@ class Files {
     }
 }
 
+class Documents {
+    constructor(private owl: Owl) {}
+    // A Word document (in your document style) saved to your cloud storage and
+    // indexed in your knowledge base. Download it with storage.download(key).
+    createWord(o: WordDocumentOptions): Promise<StoredFile> {
+        const { title, markdown, subtitle, filename, folder } = o;
+        return this.owl.request<StoredFile>("POST", "/documents/word", o, { title, markdown, subtitle, filename, folder });
+    }
+}
+
+class Storage {
+    constructor(private owl: Owl) {}
+    // A file of your cloud storage, by its key.
+    async download(key: string, o: PerCall = {}): Promise<{ filename: string; data: Uint8Array }> {
+        const res = await this.owl.raw(`/storage/file${query({ key })}`, o);
+        const disposition = res.headers.get("content-disposition") ?? "";
+        const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+        const filename = star ? decodeURIComponent(star) : /filename="([^"]+)"/i.exec(disposition)?.[1] ?? key.split("/").pop() ?? key;
+        return { filename, data: new Uint8Array(await res.arrayBuffer()) };
+    }
+}
+
 const query = (params: Record<string, string | number | boolean | Date | undefined | null>) => {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
@@ -510,3 +549,5 @@ export const agents = owl.agents;
 export const models = owl.models;
 export const files = owl.files;
 export const conversations = owl.conversations;
+export const documents = owl.documents;
+export const storage = owl.storage;

@@ -20,6 +20,7 @@ import { BUILTIN_TOOLS, BUILTIN_TOOL_IDS, buildAgentToolSet, callHttpFunction, d
 import { codeFunctionsEnabled, isOwner } from "./owner";
 import { LOCAL_COMMAND_TOOL } from "../../core/local_commands/local_command_tool";
 import { DOCUMENTS_PACK } from "../../core/documents/document_tools";
+import { IMAGES_PACK } from "../../core/images/image_tools";
 import { LIMIT_RANGES, RunLimits } from "../../llms/tool_loop_guard";
 import { runPython, RunPythonResult } from "../../protos/client";
 import { UsageRepository } from "../../repository/usage_repository";
@@ -730,7 +731,7 @@ export class AgentService {
         return {
             systemPrompt, tools, codeInterpreter: agent.builtin_tools.includes("code_interpreter"),
             limits: limitsOf(agent),
-            toolPacks: agent.builtin_tools.includes(DOCUMENTS_PACK) ? [DOCUMENTS_PACK] : [],
+            toolPacks: [DOCUMENTS_PACK, IMAGES_PACK].filter((p) => agent.builtin_tools.includes(p)),
             skillScope: { mode: agent.skill_mode ?? "all", ids: agent.skill_ids ?? [] },
             ...(agent.workspace_id ? { kbScope: kbScopeFor(agent.workspace_id, agent.user_id) } : {}),
         };

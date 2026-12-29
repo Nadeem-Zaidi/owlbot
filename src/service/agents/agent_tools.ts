@@ -24,6 +24,8 @@ export const BUILTIN_TOOLS = [
     // An opt-in pack (DOCUMENTS_PACK): the tools themselves come with the
     // agent's always-on tools, but are only offered when this is ticked.
     { id: "documents", label: "Create Word & Excel files", description: "Makes .docx documents and .xlsx spreadsheets to download." },
+    // IMAGES_PACK, like documents: generate_image is offered only when ticked. Each image uses credits.
+    { id: "images", label: "Generate images", description: "Makes pictures from a description (OpenAI's image model). Each image uses credits." },
     { id: "code_interpreter", label: "Code interpreter", description: "Runs Python for maths and data. ChatGPT models only." },
     // Added to the agent only in its owner's live chat in the desktop app
     // (AgentService.buildRun); the user approves every command there.

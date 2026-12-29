@@ -56,7 +56,10 @@ describe("DeepSeek agent loop", () => {
         assert.equal(files.store.get("chat1")?.get("notes/a.md"), "hello");
         assert.deepEqual(events.filter((e) => e.type === "text").map((e) => e.text).join(""), "Saved it.");
         assert.deepEqual(events.filter((e) => e.type.startsWith("tool")).map((e) => `${e.type}:${e.name}`), ["tool_start:write_file", "tool_end:write_file"]);
-        assert.deepEqual(events.find((e) => e.type === "usage").usage, { input_tokens: 60, output_tokens: 5, cache_read_tokens: 40 });
+        assert.deepEqual(events.find((e) => e.type === "usage" && !e.estimated).usage, { input_tokens: 60, output_tokens: 5, cache_read_tokens: 40 });
+        // The first request reported no usage: it's billed as an estimate, not for free.
+        const estimate = events.find((e) => e.type === "usage" && e.estimated);
+        assert.ok(estimate && estimate.usage.input_tokens > 0 && estimate.usage.output_tokens > 0);
         // First request: system prompt, history, the new message, and the file tools.
         assert.deepEqual(bodies[0].messages.map((m: any) => m.role), ["system", "user", "assistant", "user"]);
         assert.ok(bodies[0].tools.some((t: any) => t.function.name === "edit_file"));

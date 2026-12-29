@@ -823,7 +823,7 @@ class NativeAgentLLM implements ILLM {
                         toolRows.push({ role: "tool_call_output", type: "tool_call_output", tool_call_id: ev.id, output: ev.output ?? "" } as LLMMessage);
                         break;
                     case "usage":
-                        yield usageIncrement(ev.usage, ev.model);
+                        yield (ev.estimated ? { ...usageIncrement(ev.usage, ev.model), estimated: true } : usageIncrement(ev.usage, ev.model)) as LLMMessage;
                         break;
                     case "file": {
                         // Kept like the assistant's Word/Excel files: a download card in

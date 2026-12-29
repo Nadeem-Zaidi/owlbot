@@ -21,6 +21,11 @@ export type Approval = {
     title: string;
     // A diff or the command, shown under the title.
     detail: string;
+    // Edits only: the file (absolute path) and its whole text before and
+    // after, for a UI that shows its own diff (the VS Code extension).
+    file?: string;
+    before?: string;
+    after?: string;
 };
 // true: go ahead. false: the user said no.
 export type Approver = (a: Approval) => Promise<boolean>;
@@ -127,6 +132,17 @@ export type ToolOptions = {
     env?: NodeJS.ProcessEnv;
     // false: no run_command tool at all.
     commands?: boolean;
+    // false: no edit_file / write_file (read-only, e.g. an untrusted folder).
+    edits?: boolean;
+    // Writes an approved edit (default: straight to disk). An editor passes
+    // its own, so the change goes through it (undo, open tabs). `before` is
+    // null for a new file.
+    writeFile?: (file: string, content: string, before: string | null) => Promise<void>;
+};
+
+const writeToDisk = async (file: string, content: string) => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, content, "utf8");
 };
 
 export function codingTools(o: ToolOptions): CodingTools {
@@ -136,6 +152,7 @@ export function codingTools(o: ToolOptions): CodingTools {
         return o.approve(a);
     };
     const activity = (line: string) => o.onActivity?.(line);
+    const write = o.writeFile ?? writeToDisk;
 
     const tools: CodingTools = {
         list_files: {
@@ -262,10 +279,10 @@ export function codingTools(o: ToolOptions): CodingTools {
                 if (count > 1 && !a.replace_all) throw new ToolFailure(`old_text appears ${count} times in ${name}. Include more surrounding lines, or set replace_all.`);
                 const after = a.replace_all ? before.split(from).join(fix(newText)) : before.replace(from, () => fix(newText));
                 if (after === before) return "No change: new_text is the same as old_text.";
-                if (!(await ask({ kind: "edit", title: `Edit ${name}`, detail: changeSummary(before, after) }))) {
+                if (!(await ask({ kind: "edit", title: `Edit ${name}`, detail: changeSummary(before, after), file, before, after }))) {
                     throw new ToolFailure("The user declined this edit. Don't try it again — ask what they'd like instead.");
                 }
-                await fs.writeFile(file, after, "utf8");
+                await write(file, after, before);
                 activity(`Edited ${name}`);
                 return `Edited ${name}${count > 1 ? ` (${count} places)` : ""}.`;
             },
@@ -288,11 +305,10 @@ export function codingTools(o: ToolOptions): CodingTools {
                 const before = await fs.readFile(file, "utf8").catch(() => null);
                 if (before === content) return `No change: ${name} already has this content.`;
                 const detail = before === null ? changeSummary("", content) : changeSummary(before, content);
-                if (!(await ask({ kind: "edit", title: before === null ? `Create ${name}` : `Overwrite ${name}`, detail }))) {
+                if (!(await ask({ kind: "edit", title: before === null ? `Create ${name}` : `Overwrite ${name}`, detail, file, before: before ?? "", after: content }))) {
                     throw new ToolFailure("The user declined writing this file. Don't try it again — ask what they'd like instead.");
                 }
-                await fs.mkdir(path.dirname(file), { recursive: true });
-                await fs.writeFile(file, content, "utf8");
+                await write(file, content, before);
                 activity(`${before === null ? "Created" : "Wrote"} ${name}`);
                 return `${before === null ? "Created" : "Wrote"} ${name} (${content.split("\n").length} lines).`;
             },
@@ -359,6 +375,10 @@ export function codingTools(o: ToolOptions): CodingTools {
         },
     };
     if (o.commands === false) delete (tools as Partial<CodingTools>).run_command;
+    if (o.edits === false) {
+        delete (tools as Partial<CodingTools>).edit_file;
+        delete (tools as Partial<CodingTools>).write_file;
+    }
     return tools;
 }
 

@@ -3,7 +3,7 @@ import { containerFileUrl, isContainerFileId, isContainerId } from "../core/code
 import { ToolLoopGuard } from "./tool_loop_guard";
 import { runToolCalls, ToolCallRequest, runToolset } from "./tool_runner";
 import type { ResponseFunctionToolCall, ResponseInputFile, ResponseInputImage, ResponseInputItem, ResponseInputText, ResponseOutputText } from "openai/resources/responses/responses";
-import { ChatRunOptions, ILLM, ToolSource } from "../interfaces/illm";
+import { ChatRunOptions, ILLM, SummarizeContext, SummarizeOptions, ToolSource } from "../interfaces/illm";
 import { ContentPart, FileInput, ImageBase64Content, ImageUrlContent, LLMMessage, TextContent, Tool, ToolCall } from "../types/llm_message";
 import { LLMResponse } from "../types/llm_response";
 import { LLMConfig } from "../types/lmconfig";
@@ -12,7 +12,10 @@ import { IDatabaseAdapter } from "../database/idatabaseadapter";
 import { MessageService } from "../service/message_service";
 import { IFileStore } from "../interfaces/ifilestore";
 import { contextEngine } from "../core/context";
-import { estimatedUsageIncrement, usageIncrement } from "./usage_tracking";
+import { estimatedUsage, feeIncrement, usageIncrement, WEB_SEARCH_USD } from "./usage_tracking";
+import { isContextOverflow, OVERFLOW_MESSAGE, pruneToolResults, ResultSlot } from "./loop_context";
+import { configuredHistoryTokens, loopBudget } from "../core/context/budget";
+import { estimateTokens as estimateRequestTokens } from "./token_estimate";
 import { TokenCounts } from "../repository/usage_repository";
 import { needsTitle } from "./title_policy";
 
@@ -166,15 +169,21 @@ export class OpenAIProvider implements ILLM {
         throw new Error("Method not implemented.");
     }
 
-    // One-shot completion for the context engine's summaries (provider's default model, like titles).
-    private async summarizeText(system: string, text: string): Promise<{ text: string; usage?: TokenCounts; model?: string }> {
+    summarize(system: string, text: string, _ctx?: SummarizeContext, opts?: SummarizeOptions) {
+        return this.summarizeText(system, text, opts);
+    }
+
+    // One-shot completion for the context engine's summaries: OPENAI_SUMMARY_MODEL
+    // (a cheaper model is fine for this), else the provider's default model.
+    private async summarizeText(system: string, text: string, opts: SummarizeOptions = {}): Promise<{ text: string; usage?: TokenCounts; model?: string }> {
         const response = await this.client.responses.create({
-            model: this.config.model,
+            model: opts.model || process.env.OPENAI_SUMMARY_MODEL?.trim() || this.config.model,
             input: [
                 { type: "message", role: "system", content: [{ type: "input_text", text: system }] },
                 { type: "message", role: "user", content: [{ type: "input_text", text }] },
             ] as ResponseInputItem[],
-            max_output_tokens: 1500,
+            // Room for reasoning models' thinking plus a ~700-word summary.
+            max_output_tokens: opts.maxTokens ?? 6000,
         });
         return { text: response.output_text ?? "", usage: openaiUsage(response.usage), model: response.model };
     }
@@ -257,6 +266,8 @@ export class OpenAIProvider implements ILLM {
             sessionId, userId, skillScope: run?.skillScope, model: activeModel, summarize: (system, text) => this.summarizeText(system, text),
         });
         for (const u of context.usage) yield usageIncrement(u.usage, u.model, "compaction");
+        // The chat shows "Earlier messages summarized".
+        if (context.compacted) yield { type: "context_compacted", auto: true } as unknown as LLMMessage;
         const parseUserSessionMessages = this.fromInput(context.messages);
         let inputMessages = [...parseUserSessionMessages];
         if (run?.systemPrompt) {
@@ -317,6 +328,9 @@ export class OpenAIProvider implements ILLM {
         let wrapUpSent = false;
 
         let continueLoop = true;
+        // This turn's tool loop must stay inside the model's context (loop_context.ts).
+        const loopLimit = loopBudget(activeModel, configuredHistoryTokens());
+        let overflowRetried = false;
         while (continueLoop) {
             if (signal.aborted) break;
             if (guard.shouldWrapUp) {
@@ -333,9 +347,12 @@ export class OpenAIProvider implements ILLM {
             let calledAnyToolThisTurn = false;
             // Function calls of this response, run together once it completes.
             const queuedCalls: { name: string; tool_call_id: string; arguments: string }[] = [];
-            const wireTools = [...functionTools, ...mcpTools, ...buildCodeInterpreterTools()];
-            // For an estimate if the user stops this request before it completes.
-            const requestChars = JSON.stringify(inputMessages).length + JSON.stringify(wireTools).length;
+            // OpenAI's own web search (research questions in Auto mode).
+            const wireTools = [...functionTools, ...mcpTools, ...buildCodeInterpreterTools(), ...(run?.webSearch ? [{ type: "web_search" }] : [])];
+            const overhead = estimateRequestTokens({ tools: wireTools });
+            pruneToolResults(inputMessages, responsesResultSlots, { limit: loopLimit, overhead });
+            // For an estimate if this request is billed but doesn't report usage (Stop, broken stream).
+            const requestForEstimate = { input: inputMessages, tools: wireTools };
             let roundOutputChars = 0;
             let roundBilled = false;
             try {
@@ -371,6 +388,15 @@ export class OpenAIProvider implements ILLM {
                         forceFreshContainer = true;
                         continue;
                     }
+                    // Prompt too long: shorten this turn's tool results harder and try once more.
+                    if (res.status === 400 && isContextOverflow(errBody ?? message)) {
+                        if (!overflowRetried && pruneToolResults(inputMessages, responsesResultSlots, { limit: loopLimit * 0.6, overhead, force: true }) > 0) {
+                            overflowRetried = true;
+                            continue;
+                        }
+                        yield { type: "error", code: "context_overflow", message: OVERFLOW_MESSAGE, content: [{ type: "error", text: OVERFLOW_MESSAGE }] };
+                        break;
+                    }
 
                     if (res.status === 401) {
                         yield { type: "error", code: "auth", message: "Invalid API key.", content: [{ type: "auth", text: "Invalid API key." }] };
@@ -402,7 +428,7 @@ export class OpenAIProvider implements ILLM {
                 while (true) {
                     if (signal.aborted) {
                         await reader.cancel();
-                        if (!roundBilled) { roundBilled = true; yield estimatedUsageIncrement(requestChars, roundOutputChars, activeModel); }
+                        if (!roundBilled) { roundBilled = true; yield estimatedUsage(requestForEstimate, roundOutputChars, activeModel); }
                         await this.savePartialReply(sessionId, pendingText, activeModel);
                         pendingText = "";
                         continueLoop = false;
@@ -430,6 +456,11 @@ export class OpenAIProvider implements ILLM {
                             event = JSON.parse(jsonStr);
                         } catch {
                             continue;
+                        }
+
+                        // Everything else the model writes is billed output too: tool arguments, reasoning summaries, code.
+                        if (event.type !== "response.output_text.delta" && typeof event.type === "string" && event.type.endsWith(".delta") && typeof event.delta === "string") {
+                            roundOutputChars += event.delta.length;
                         }
 
                         if (event.type === "response.output_text.delta") {
@@ -685,6 +716,13 @@ export class OpenAIProvider implements ILLM {
                         if (event.type === "response.completed") {
                             sawResponseCompleted = true;
                             if (event.response?.usage) { roundBilled = true; const u = openaiUsage(event.response.usage); guard.addTokens(u.input_tokens + u.output_tokens); yield usageIncrement(u, event.response.model ?? activeModel); }
+                            const searches = (event.response?.output ?? []).filter((o: any) => o?.type === "web_search_call").length;
+                            if (searches > 0) yield feeIncrement("web_search", searches * WEB_SEARCH_USD, event.response?.model ?? activeModel);
+                            for (const o of event.response?.output ?? [] as any[]) {
+                                for (const part of (o as any)?.type === "message" ? (o as any).content ?? [] : []) {
+                                    for (const a of part?.annotations ?? []) if (a?.type === "url_citation" && typeof a.url === "string") collectedSources.add(a.url);
+                                }
+                            }
                             if (queuedCalls.length) {
                                 const items = queuedCalls.splice(0);
                                 const requests: ToolCallRequest[] = items.map((item) => {
@@ -748,6 +786,21 @@ export class OpenAIProvider implements ILLM {
                             }
                         }
 
+                        // Cut off (output limit, content filter) or failed: what it used is still billed.
+                        if ((event.type === "response.incomplete" || event.type === "response.failed") && event.response?.usage && !roundBilled) {
+                            roundBilled = true;
+                            yield usageIncrement(openaiUsage(event.response.usage), event.response.model ?? activeModel);
+                        }
+                        if (event.type === "response.incomplete") {
+                            const why = event.response?.incomplete_details?.reason;
+                            const msg = why === "max_output_tokens" ? "Response was cut off (max_tokens reached)." : `The response stopped early${why ? ` (${why})` : ""}.`;
+                            if (pendingText) await this.savePartialReply(sessionId, pendingText, activeModel);
+                            pendingText = "";
+                            yield { type: "error", code: why === "max_output_tokens" ? "max_tokens" : "error", message: msg, content: [{ type: "error", text: msg }] };
+                            continueLoop = false;
+                            sawResponseCompleted = true;
+                            break readLoop;
+                        }
                         if (event.type === "response.failed") {
                             throw new Error(`OpenAI response failed: ${event.response?.error?.message ?? "unknown"}`);
                         }
@@ -755,18 +808,21 @@ export class OpenAIProvider implements ILLM {
                 }
 
                 if (continueLoop && !sawResponseCompleted) {
+                    if (!roundBilled && roundOutputChars > 0) { roundBilled = true; yield estimatedUsage(requestForEstimate, roundOutputChars, activeModel); }
                     yield { type: "error", code: "error", message: "Stream ended unexpectedly.", content: [{ type: "error", text: "Stream ended unexpectedly." }] };
                     continueLoop = false;
                 }
 
             } catch (err: any) {
                 if (err?.name === "AbortError") {
-                    if (!roundBilled) { roundBilled = true; yield estimatedUsageIncrement(requestChars, roundOutputChars, activeModel); }
+                    if (!roundBilled) { roundBilled = true; yield estimatedUsage(requestForEstimate, roundOutputChars, activeModel); }
                     await this.savePartialReply(sessionId, pendingText, activeModel);
                     pendingText = "";
                     yield { type: "cancelled", content: [{ type: "aborted", text: "Request cancelled." }] };
                 } else {
                     console.error("[OpenAIProvider] chatStream request threw:", err);
+                    // Broke while the model was writing: that output was billed.
+                    if (!roundBilled && roundOutputChars > 0) { roundBilled = true; yield estimatedUsage(requestForEstimate, roundOutputChars, activeModel); }
                     const errMsg = err?.message ?? "unexpected";
                     yield { type: "error", code: "error", message: errMsg, content: [{ type: "error", text: errMsg }] };
                     continueLoop = false;
@@ -890,4 +946,15 @@ function ragSourceFiles(toolOutput: unknown): string[] {
     } catch {
         return [];
     }
+}
+
+// function_call_output items in a Responses input list, oldest first (for loop_context.ts).
+function responsesResultSlots(items: any[]): ResultSlot[] {
+    const slots: ResultSlot[] = [];
+    items.forEach((item, i) => {
+        if (item?.type !== "function_call_output") return;
+        const text = typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? "");
+        slots.push({ text, replace: (t) => { items[i] = { ...item, output: t }; } });
+    });
+    return slots;
 }

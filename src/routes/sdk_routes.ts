@@ -1,4 +1,6 @@
 import express, { NextFunction, Request, Response, Router } from "express";
+import { DocumentError } from "../core/documents/document_service";
+import { CloudFileError } from "../core/documents/cloud_files";
 import type { AgentRuntime } from "../core/runtime";
 import type { ContentPart, LLMMessage } from "../types/llm_message";
 import { chatRateLimit } from "../infra/rate_limit";
@@ -44,7 +46,16 @@ export type SdkDeps = {
     tagSession?(sessionId: string, keyId: string): Promise<void>;
     // Tools the caller runs on its own machine (owlbot-code's files and commands).
     clientTools?: ClientToolBroker;
+    // Word documents built with the user's document style (the Python service)…
+    documents?: { buildWord(userId: string, args: unknown): Promise<{ buffer: Buffer; filename: string; mime: string }> };
+    // …saved to their cloud storage (the Storage page) and read back.
+    cloudFiles?: {
+        save(userId: string, folder: unknown, file: { buffer: Buffer; filename: string; mime: string }): Promise<{ key: string; filename: string; folder: string; size: number; indexed: boolean }>;
+        read(userId: string, key: unknown): Promise<{ buffer: Buffer; filename: string } | null>;
+    };
 };
+
+const MAX_DOCUMENT_MARKDOWN = 400_000;
 
 type Authed = Request & { ownerId?: string; keyId?: string };
 
@@ -328,6 +339,40 @@ export function createSdkRouter(deps: SdkDeps): Router {
         if (!deps.files) throw new SdkError("Files aren't available on this server.", 404, "not_found");
         const f = await deps.files.load(req.ownerId!, String(req.params.id));
         res.setHeader("Content-Type", f.mime);
+        res.setHeader("Content-Disposition", `attachment; filename="${f.filename.replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "'")}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.send(f.buffer);
+    }));
+
+    // A Word document from Markdown, saved to the user's cloud storage
+    // (Storage page, folder "Owl Bot" by default) and indexed for search.
+    r.post("/documents/word", h(async (req, res) => {
+        if (!deps.documents || !deps.cloudFiles) throw new SdkError("Documents aren't available on this server.", 404, "not_found");
+        const b = req.body ?? {};
+        const title = typeof b.title === "string" ? b.title.trim() : "";
+        const markdown = typeof b.markdown === "string" ? b.markdown : "";
+        if (!title) throw new SdkError("title is required.");
+        if (!markdown.trim()) throw new SdkError("markdown is required: the document's content.");
+        if (markdown.length > MAX_DOCUMENT_MARKDOWN) throw new SdkError(`markdown is too long (max ${MAX_DOCUMENT_MARKDOWN.toLocaleString()} characters).`);
+        const file = await deps.documents.buildWord(req.ownerId!, {
+            title, markdown,
+            subtitle: typeof b.subtitle === "string" ? b.subtitle : undefined,
+            filename: typeof b.filename === "string" ? b.filename : undefined,
+        }).catch((err) => { throw err instanceof DocumentError ? new SdkError(err.message, err.status) : err; });
+        const saved = await deps.cloudFiles.save(req.ownerId!, b.folder, file).catch((err) => {
+            throw err instanceof CloudFileError ? new SdkError(err.message, err.status) : err;
+        });
+        res.status(201).json(saved);
+    }));
+
+    // A file from the user's cloud storage, by its key (from /documents/word).
+    r.get("/storage/file", h(async (req, res) => {
+        if (!deps.cloudFiles) throw new SdkError("Storage isn't available on this server.", 404, "not_found");
+        const f = await deps.cloudFiles.read(req.ownerId!, req.query.key).catch((err) => {
+            throw err instanceof CloudFileError ? new SdkError(err.message, err.status, "forbidden") : err;
+        });
+        if (!f) throw new SdkError("No such file in your storage.", 404, "not_found");
+        res.setHeader("Content-Type", "application/octet-stream");
         res.setHeader("Content-Disposition", `attachment; filename="${f.filename.replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "'")}"; filename*=UTF-8''${encodeURIComponent(f.filename)}`);
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.send(f.buffer);

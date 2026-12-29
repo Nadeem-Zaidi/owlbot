@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { ToolLoopGuard } from "./tool_loop_guard";
 import { runToolCalls, ToolCallRequest, runToolset } from "./tool_runner";
-import { ChatRunOptions, ILLM, ToolSource } from "../interfaces/illm";
+import { ChatRunOptions, ILLM, SummarizeContext, SummarizeOptions, ToolSource } from "../interfaces/illm";
 import { ContentPart, FileInput, ImageBase64Content, ImageUrlContent, LLMMessage, TextContent, Tool } from "../types/llm_message";
 import { LLMResponse } from "../types/llm_response";
 import { LLMConfig } from "../types/lmconfig";
@@ -10,7 +10,10 @@ import { IDatabaseAdapter } from "../database/idatabaseadapter";
 import { MessageService } from "../service/message_service";
 import { ToolDefinition } from "../types/type";
 import { contextEngine } from "../core/context";
-import { estimatedUsageIncrement, usageIncrement } from "./usage_tracking";
+import { feeIncrement, usageIncrement, WEB_SEARCH_USD } from "./usage_tracking";
+import { isContextOverflow, OVERFLOW_MESSAGE, pruneToolResults, ResultSlot } from "./loop_context";
+import { configuredHistoryTokens, loopBudget } from "../core/context/budget";
+import { estimateTokens as estimateRequestTokens } from "./token_estimate";
 import { TokenCounts } from "../repository/usage_repository";
 import { needsTitle } from "./title_policy";
 
@@ -230,13 +233,16 @@ export class AnthropicProvider implements ILLM {
         return missing.length ? `missing required field(s): ${missing.join(", ")}` : null;
     }
 
-    // One-shot completion for the context engine's summaries (provider's default model, like titles).
-    private async summarizeText(system: string, text: string): Promise<{ text: string; usage?: TokenCounts; model?: string }> {
+    // One-shot completion for the context engine's summaries: ANTHROPIC_SUMMARY_MODEL
+    // (a cheaper model is fine for this), else the provider's default model.
+    private async summarizeText(system: string, text: string, opts: SummarizeOptions = {}): Promise<{ text: string; usage?: TokenCounts; model?: string }> {
+        const model = opts.model || process.env.ANTHROPIC_SUMMARY_MODEL?.trim() || this.config.model;
         const response = await this.client.beta.messages.create({
-            model: this.config.model,
-            max_tokens: 2000,
+            model,
+            // Room for thinking plus a ~700-word summary.
+            max_tokens: opts.maxTokens ?? 6000,
             system,
-            ...this.requestOptions(this.config.model, "low"),
+            ...this.requestOptions(model, "low"),
             messages: [{ role: "user", content: text }],
         });
         const out = response.content
@@ -244,6 +250,10 @@ export class AnthropicProvider implements ILLM {
             .map((b) => b.text)
             .join("");
         return { text: out, usage: anthropicUsage(response.usage), model: response.model };
+    }
+
+    summarize(system: string, text: string, _ctx?: SummarizeContext, opts?: SummarizeOptions) {
+        return this.summarizeText(system, text, opts);
     }
 
     async summarizeChat(transcript: string): Promise<string> {
@@ -296,14 +306,23 @@ export class AnthropicProvider implements ILLM {
             sessionId, userId, skillScope: run?.skillScope, model: activeModel, summarize: (system, text) => this.summarizeText(system, text),
         });
         for (const u of context.usage) yield usageIncrement(u.usage, u.model, "compaction");
+        // The chat shows "Earlier messages summarized".
+        if (context.compacted) yield { type: "context_compacted", auto: true } as unknown as LLMMessage;
         const { system: storedSystem, messages: history } = this.fromInput(context.messages);
         const system = [run?.systemPrompt, storedSystem].filter(Boolean).join("\n\n");
-        const tools = this.toolDefinitions(toolset);
+        const tools: any[] = this.toolDefinitions(toolset);
+        // Claude's own web search (research questions in Auto mode). Newer
+        // models get the version that filters results before reading them.
+        if (run?.webSearch) tools.push({ type: webSearchToolType(activeModel), name: "web_search", max_uses: WEB_SEARCH_MAX_USES });
 
         const isFirstExchange = await needsTitle(this.messageService, sessionId, userId, userSessionMessages);
         let titleGenerated = false;
         const collectedSources = new Set<string>();
         let jsonRetries = 0;
+        // This turn's tool loop must stay inside the model's context (loop_context.ts).
+        const loopLimit = loopBudget(activeModel, configuredHistoryTokens());
+        const overhead = estimateRequestTokens({ system, tools });
+        let overflowRetried = false;
         // Ends runaway tool use with one final, tool-less answer.
         const guard = new ToolLoopGuard(run?.limits);
         let wrapUpSent = false;
@@ -314,9 +333,18 @@ export class AnthropicProvider implements ILLM {
                 return;
             }
 
+            pruneToolResults(history, anthropicResultSlots, { limit: loopLimit, overhead });
             let message: Anthropic.Beta.BetaMessage;
             // Text streamed so far this turn — saved if the user presses Stop.
             let streamedText = "";
+            // For billing a call that doesn't finish: the exact input from
+            // message_start, and everything written so far (text, thinking, tool input).
+            let startUsage: TokenCounts | null = null;
+            let writtenChars = 0;
+            const partialUsage = (): LLMMessage => ({
+                ...usageIncrement({ ...startUsage!, output_tokens: Math.max(startUsage!.output_tokens, Math.ceil(writtenChars / 4)) }, activeModel),
+                estimated: true,
+            }) as unknown as LLMMessage;
             try {
                 const stream = this.client.beta.messages.stream({
                     model: activeModel,
@@ -329,6 +357,11 @@ export class AnthropicProvider implements ILLM {
                 }, { signal });
 
                 for await (const event of stream) {
+                    if (event.type === "message_start") startUsage = anthropicUsage(event.message.usage);
+                    if (event.type === "content_block_delta") {
+                        const d = event.delta as { text?: string; thinking?: string; partial_json?: string };
+                        writtenChars += (d.text ?? d.thinking ?? d.partial_json ?? "").length;
+                    }
                     if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
                         yield {
                             id: event.content_block.id,
@@ -352,8 +385,28 @@ export class AnthropicProvider implements ILLM {
                 const roundUsage = anthropicUsage(message.usage);
                 guard.addTokens(roundUsage.input_tokens + roundUsage.output_tokens);
                 yield usageIncrement(roundUsage, message.model);
+                const searches = Number((message.usage as any)?.server_tool_use?.web_search_requests ?? 0);
+                if (searches > 0) yield feeIncrement("web_search", searches * WEB_SEARCH_USD, message.model);
+                // Pages the answer cites, listed under it like knowledge-base sources.
+                for (const b of message.content as any[]) {
+                    for (const c of b?.type === "text" && Array.isArray(b.citations) ? b.citations : []) {
+                        if (typeof c?.url === "string" && /^https?:\/\//.test(c.url)) collectedSources.add(c.url);
+                    }
+                }
             } catch (err) {
+                // Prompt too long: shorten this turn's tool results harder and try once more.
+                if (!signal.aborted && !streamedText && isContextOverflow(err)) {
+                    if (!overflowRetried && pruneToolResults(history, anthropicResultSlots, { limit: loopLimit * 0.6, overhead, force: true }) > 0) {
+                        overflowRetried = true;
+                        continue;
+                    }
+                    yield { type: "error", code: "context_overflow", message: OVERFLOW_MESSAGE, content: [{ type: "error", text: OVERFLOW_MESSAGE }] };
+                    return;
+                }
                 const errorChunk = this.toErrorChunk(err, signal);
+                // The provider bills a call it started on: Stop, a stream that
+                // broke while writing, or a finished reply we couldn't parse.
+                if (startUsage && (signal.aborted || writtenChars > 0)) yield partialUsage();
                 // finalMessage() rejects with a plain (non-API) error when a
                 // streamed tool input isn't parseable JSON — re-issue the turn.
                 if (!errorChunk && jsonRetries++ < 2) {
@@ -361,11 +414,7 @@ export class AnthropicProvider implements ILLM {
                     continue;
                 }
                 if (!errorChunk) console.error("[AnthropicProvider] chatStream request threw:", err);
-                if (signal.aborted) {
-                    // Stopped mid-reply: the input and the text so far were still billed.
-                    yield estimatedUsageIncrement(JSON.stringify(history).length + system.length + JSON.stringify(tools).length, streamedText.length, activeModel);
-                    if (streamedText) await this.savePartialReply(sessionId, streamedText, activeModel);
-                }
+                if (signal.aborted && streamedText) await this.savePartialReply(sessionId, streamedText, activeModel);
                 yield errorChunk ?? { type: "error", code: "error", message: "Unexpected error.", content: [{ type: "error", text: "Unexpected error." }] };
                 return;
             }
@@ -580,7 +629,29 @@ export class AnthropicProvider implements ILLM {
     }
 }
 
+const WEB_SEARCH_MAX_USES = Number(process.env.WEB_SEARCH_MAX_USES ?? 5);
+// web_search_20260318 (dynamic filtering) is for Claude 4.6 and later; older models take the basic tool.
+export const webSearchToolType = (model: string) =>
+    /claude-(?:haiku-4|[a-z]+-4-[0-5]\b|[a-z]+-3|3)/.test(model) ? "web_search_20250305" : "web_search_20260318";
+
 // Claude reports cached input separately from regular input.
+// Tool results in an Anthropic message list, oldest first (for loop_context.ts).
+function anthropicResultSlots(history: Anthropic.Beta.BetaMessageParam[]): ResultSlot[] {
+    const slots: ResultSlot[] = [];
+    for (const m of history) {
+        if (m.role !== "user" || !Array.isArray(m.content)) continue;
+        const blocks = m.content as any[];
+        blocks.forEach((b, i) => {
+            if (b?.type !== "tool_result") return;
+            const text = typeof b.content === "string" ? b.content
+                : Array.isArray(b.content) ? b.content.filter((c: any) => c?.type === "text").map((c: any) => c.text).join("\n") : "";
+            // Results with images: the images go, the text is kept.
+            slots.push({ text, replace: (t) => { blocks[i] = { ...b, content: t }; } });
+        });
+    }
+    return slots;
+}
+
 function anthropicUsage(u: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null }): TokenCounts {
     return {
         input_tokens: u.input_tokens ?? 0,

@@ -4,6 +4,9 @@ import { fetchPageText } from "../../core/automations/web_page";
 import { discoverMcpTools, McpPool } from "../agents/mcp_pool";
 import { mcpToolName } from "../agents/agent_tools";
 import { NativeBackend, NativeFeatures, NativeTool, NativeTurnEvent, NativeTurnOptions, envList, short } from "./native_types";
+import { estimateTokens } from "../../llms/token_estimate";
+import { chatResultSlots, pruneToolResults } from "../../llms/loop_context";
+import { configuredHistoryTokens, loopBudget } from "../../core/context/budget";
 
 // DeepSeek has models but no hosted agent platform, so its agents run in
 // this server's loop: DeepSeek's OpenAI-compatible chat API with tools.
@@ -83,19 +86,23 @@ export class DeepSeekNativeBackend implements NativeBackend {
         const byName = new Map(tools.map((t) => [t.name, t]));
         const messages: any[] = [{ role: "system", content: systemPrompt(o) }, ...trimHistory(o.history ?? []), { role: "user", content: o.text }];
 
+        // Long tool loops stay inside the model's context (loop_context.ts).
+        const loopLimit = loopBudget(o.spec.model, configuredHistoryTokens());
         for (let step = 0; step < MAX_TOOL_STEPS; step++) {
+            pruneToolResults(messages, chatResultSlots, { limit: loopLimit });
             let res: Response;
+            const body = {
+                model: o.spec.model,
+                messages,
+                stream: true,
+                stream_options: { include_usage: true },
+                ...(tools.length ? { tools: tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+            };
             try {
                 res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.deps.apiKey}` },
-                    body: JSON.stringify({
-                        model: o.spec.model,
-                        messages,
-                        stream: true,
-                        stream_options: { include_usage: true },
-                        ...(tools.length ? { tools: tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
-                    }),
+                    body: JSON.stringify(body),
                     signal: o.signal,
                 });
             } catch (err) {
@@ -111,30 +118,50 @@ export class DeepSeekNativeBackend implements NativeBackend {
 
             let text = "";
             const calls: { id: string; name: string; args: string }[] = [];
-            for await (const chunk of sseChunks(res.body)) {
-                const choice = chunk.choices?.[0];
-                const delta = choice?.delta ?? {};
-                if (typeof delta.content === "string" && delta.content) {
-                    text += delta.content;
-                    yield { type: "text", text: delta.content };
+            // For an estimate when the call is billed but reports no usage (Stop, broken stream).
+            let written = 0;
+            let reported = false;
+            let broke: unknown = null;
+            try {
+                for await (const chunk of sseChunks(res.body)) {
+                    const choice = chunk.choices?.[0];
+                    const delta = choice?.delta ?? {};
+                    const reasoning = delta.reasoning_content;
+                    if (typeof reasoning === "string") written += reasoning.length;
+                    if (typeof delta.content === "string") written += delta.content.length;
+                    for (const tc of delta.tool_calls ?? []) written += String(tc.function?.arguments ?? "").length;
+                    if (typeof delta.content === "string" && delta.content) {
+                        text += delta.content;
+                        yield { type: "text", text: delta.content };
+                    }
+                    for (const tc of delta.tool_calls ?? []) {
+                        const i = Number(tc.index ?? calls.length);
+                        calls[i] ??= { id: "", name: "", args: "" };
+                        if (tc.id) calls[i].id = tc.id;
+                        if (tc.function?.name) calls[i].name += tc.function.name;
+                        if (tc.function?.arguments) calls[i].args += tc.function.arguments;
+                    }
+                    if (chunk.usage) {
+                        reported = true;
+                        const hit = Number(chunk.usage.prompt_cache_hit_tokens ?? 0);
+                        yield {
+                            type: "usage",
+                            model: o.spec.model,
+                            usage: { input_tokens: Math.max(0, Number(chunk.usage.prompt_tokens ?? 0) - hit), output_tokens: Number(chunk.usage.completion_tokens ?? 0), cache_read_tokens: hit },
+                        };
+                    }
                 }
-                for (const tc of delta.tool_calls ?? []) {
-                    const i = Number(tc.index ?? calls.length);
-                    calls[i] ??= { id: "", name: "", args: "" };
-                    if (tc.id) calls[i].id = tc.id;
-                    if (tc.function?.name) calls[i].name += tc.function.name;
-                    if (tc.function?.arguments) calls[i].args += tc.function.arguments;
-                }
-                if (chunk.usage) {
-                    const hit = Number(chunk.usage.prompt_cache_hit_tokens ?? 0);
-                    yield {
-                        type: "usage",
-                        model: o.spec.model,
-                        usage: { input_tokens: Math.max(0, Number(chunk.usage.prompt_tokens ?? 0) - hit), output_tokens: Number(chunk.usage.completion_tokens ?? 0), cache_read_tokens: hit },
-                    };
-                }
+            } catch (err) {
+                broke = err;
+            }
+            if (!reported && (o.signal.aborted || written > 0 || !broke)) {
+                yield { type: "usage", model: o.spec.model, estimated: true, usage: { input_tokens: estimateTokens(body), output_tokens: Math.ceil(written / 4) } };
             }
             if (o.signal.aborted) return;
+            if (broke) {
+                yield { type: "error", message: `DeepSeek's reply broke off: ${broke instanceof Error ? broke.message : String(broke)}` };
+                return;
+            }
 
             const made = calls.filter(Boolean).map((c) => ({ ...c, id: c.id || `call_${randomUUID()}` }));
             if (!made.length) return;

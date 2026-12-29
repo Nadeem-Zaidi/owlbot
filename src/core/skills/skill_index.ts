@@ -1,5 +1,5 @@
 import { LLMMessage } from "../../types/llm_message";
-import { AssembledContext, AssembleOptions, ContextEngine } from "../context/context_engine";
+import { AssembledContext, AssembleOptions, CompactOptions, CompactOutcome, ContextEngine } from "../context/context_engine";
 import { SkillIndexEntry, SkillScope } from "./skill_service";
 
 export type SkillSource = { index(userId: string, scope?: SkillScope): Promise<SkillIndexEntry[]> };
@@ -12,6 +12,17 @@ export class SkillIndexEngine implements ContextEngine {
 
     constructor(private inner: ContextEngine, private skills: SkillSource) {
         this.id = `${inner.id}+skills`;
+    }
+
+    // Compaction belongs to the engine underneath.
+    compact(history: LLMMessage[], opts: CompactOptions): Promise<CompactOutcome> {
+        return this.inner.compact ? this.inner.compact(history, opts) : Promise.resolve({ compacted: false, summarizedMessages: 0, usage: [] });
+    }
+    needsCompaction(history: LLMMessage[], sessionId: string, model: string): Promise<boolean> {
+        return this.inner.needsCompaction ? this.inner.needsCompaction(history, sessionId, model) : Promise.resolve(false);
+    }
+    state(sessionId: string): Promise<{ summarized: boolean; uptoIndex: number }> {
+        return this.inner.state ? this.inner.state(sessionId) : Promise.resolve({ summarized: false, uptoIndex: 0 });
     }
 
     async assemble(history: LLMMessage[], opts: AssembleOptions): Promise<AssembledContext> {

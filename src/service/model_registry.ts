@@ -1,4 +1,4 @@
-import { ChatRunOptions, ILLM } from "../interfaces/illm";
+import { ChatRunOptions, ILLM, SummarizeContext, SummarizeOptions } from "../interfaces/illm";
 import { LLMProvider, PROVIDER_LABELS } from "../llms/llm_factory";
 import { OpenAIProvider } from "../llms/openai_provider";
 import { AnthropicProvider } from "../llms/anthropic_provider";
@@ -13,6 +13,7 @@ import { LLMConfig } from "../types/lmconfig";
 import { LLMMessage } from "../types/llm_message";
 import { decryptSecret, encryptSecret } from "./agents/secrets";
 import { assertPublicUrl, publicFetch } from "./agents/url_guard";
+import { priceTier } from "./usage_pricing";
 
 // Every place that runs a model (web chat, agents, WhatsApp) asks this
 // registry for it. It merges the server's own providers (.env keys) with
@@ -44,7 +45,8 @@ export class RegistryError extends Error {
     }
 }
 
-export type ModelOption = { id: string; label: string };
+// priceTier (app models only): how fast the model uses the plan's credits, 1 cheap … 3 premium.
+export type ModelOption = { id: string; label: string; priceTier?: 1 | 2 | 3 | null };
 export type ProviderOption = {
     id: string;                 // "openai" | "anthropic" | "key:<uuid>"
     label: string;
@@ -115,6 +117,8 @@ type Deps = {
 
 export class ModelRegistry {
     private cache = new Map<string, { stamp: number; llm: ILLM }>();
+    // Auto mode (core/routing): listed first in the model picker when it's on.
+    autoMode?: { enabled(): Promise<boolean> };
 
     constructor(private deps: Deps) {}
 
@@ -123,6 +127,11 @@ export class ModelRegistry {
     // The server's own providers (no user context) — used where BYOK can't apply.
     platformProvider(id?: string | null): ILLM {
         return this.deps.platform.get((id ?? this.deps.defaultProvider) as LLMProvider) ?? this.deps.platform.get(this.deps.defaultProvider)!;
+    }
+
+    // Every model the app's own providers offer (the price sync checks these).
+    platformModels(): string[] {
+        return [...this.deps.platform.values()].flatMap((llm) => llm.getModels?.() ?? [llm.getModel()]);
     }
 
     // ── what a user can pick ──
@@ -134,7 +143,7 @@ export class ModelRegistry {
             kind: id,
             byok: false,
             defaultModel: llm.getModel(),
-            models: (llm.getModels?.() ?? [llm.getModel()]).map((m) => ({ id: m, label: modelLabel(m) })),
+            models: (llm.getModels?.() ?? [llm.getModel()]).map((m) => ({ id: m, label: modelLabel(m), priceTier: priceTier(m) })),
         }));
         const keys = (await this.deps.repo.list(userId)).filter((k) => k.enabled && k.models.length);
         const own: ProviderOption[] = keys.map((k) => ({
@@ -145,7 +154,11 @@ export class ModelRegistry {
             defaultModel: k.default_model && k.models.includes(k.default_model) ? k.default_model : k.models[0],
             models: k.models.map((m) => ({ id: m, label: modelLabel(m) })),
         }));
-        return { providers: [...platform, ...own], defaultProvider: this.deps.defaultProvider };
+        const auto: ProviderOption[] = (await this.autoMode?.enabled().catch(() => false)) ? [{
+            id: "auto", label: "Auto", kind: "auto", byok: false, defaultModel: "auto",
+            models: [{ id: "auto", label: "Auto" }],
+        }] : [];
+        return { providers: [...auto, ...platform, ...own], defaultProvider: this.deps.defaultProvider };
     }
 
     // ── picking a model for a request ──
@@ -169,7 +182,7 @@ export class ModelRegistry {
     // One provider exactly as named; null when it can't be used (non-strict).
     private async resolveExact(userId: string, providerId: string, model: string | null | undefined, strict: boolean): Promise<Resolved | null> {
         if (providerId.startsWith(KEY_PREFIX)) {
-            const key = await this.deps.repo.get(userId, providerId.slice(KEY_PREFIX.length));
+            const key:LLMKeyRow | null = await this.deps.repo.get(userId, providerId.slice(KEY_PREFIX.length));
             if (key && usable(key)) {
                 if (model && !key.models.includes(model)) {
                     if (strict) throw new RegistryError(`Model "${model}" isn't on your "${key.label}" key's list`);
@@ -197,7 +210,7 @@ export class ModelRegistry {
     // A user's own key, decrypted, for features that call the provider
     // directly (provider agents). Null when missing, off or of another kind.
     async ownKey(userId: string, keyId: string): Promise<{ row: LLMKeyRow; apiKey: string } | null> {
-        const row = await this.deps.repo.get(userId, keyId);
+        const row :LLMKeyRow | null= await this.deps.repo.get(userId, keyId);
         if (!row || !row.enabled) return null;
         return { row, apiKey: decryptSecret(row.api_key_enc) };
     }
@@ -230,7 +243,7 @@ export class ModelRegistry {
                 : key.kind === "openai"
                     ? Number(process.env.LLM_MAX_TOKENS ?? 16384)
                     // Model limits vary across services; requests that exceed one are retried without a cap.
-                    : Number(process.env.BYOK_MAX_TOKENS ?? 8192),
+                    : Number(process.env.BYOK_MAX_TOKENS ?? 32768),
         };
         const { messageService, tools, fileStore } = this.deps;
         let inner: ILLM;
@@ -264,7 +277,7 @@ export class ModelRegistry {
         if ((await this.deps.repo.count(userId)) >= MAX_KEYS_PER_USER) {
             throw new RegistryError(`You can save up to ${MAX_KEYS_PER_USER} API keys`);
         }
-        const input = await this.input(body, null);
+        const input : LLMKeyInput = await this.input(body, null);
         await this.assertNameFree(userId, input.label, null);
         // Saved only if the key works — and every model is one the provider has.
         const available = await listRemoteModels(input.kind, input.base_url ?? DEFAULT_BASE[input.kind]!, decryptSecret(input.api_key_enc));
@@ -347,8 +360,8 @@ export class ModelRegistry {
     }
 
     private async input(body: any, existing: LLMKeyRow | null): Promise<LLMKeyInput> {
-        const kind = this.kind(body?.kind ?? existing?.kind);
-        const label = (typeof body?.label === "string" ? body.label : existing?.label ?? "").trim();
+        const kind : LLMKeyKind = this.kind(body?.kind ?? existing?.kind);
+        const label : string = (typeof body?.label === "string" ? body.label : existing?.label ?? "").trim();
         if (!label) throw new RegistryError("Give the key a name, e.g. \"My OpenRouter\"");
         if (label.length > LABEL_MAX) throw new RegistryError(`Keep the name under ${LABEL_MAX} characters`);
         const base = await this.baseUrl(kind, body?.baseUrl ?? existing?.base_url);
@@ -384,6 +397,10 @@ class OwnKeyLLM implements ILLM {
     constructor(private inner: ILLM, private apiKey: string, private keyId: string, private repo: LLMKeyRepository) {}
     chat(m: LLMMessage[], t: any) { return this.inner.chat(m, t); }
     summarizeChat(m: any, u: string, s: string) { return this.inner.summarizeChat(m, u, s); }
+    summarize(system: string, text: string, ctx?: SummarizeContext, opts?: SummarizeOptions) {
+        if (!this.inner.summarize) return Promise.reject(new Error("This model can't summarize chats"));
+        return this.inner.summarize(system, text, ctx, opts);
+    }
     getProvider() { return this.inner.getProvider(); }
     getModel() { return this.inner.getModel(); }
     getModels() { return this.inner.getModels?.() ?? [this.inner.getModel()]; }

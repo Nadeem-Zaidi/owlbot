@@ -1,3 +1,4 @@
+import type { ChatCompactor } from "../context/compactor";
 import { randomUUID } from "node:crypto";
 import { InvalidSession, SessionValidationError, ValidationError } from "../../error_handling/app_error";
 import { ILLM } from "../../interfaces/illm";
@@ -16,6 +17,9 @@ import { EventBus } from "../../infra/events/event_bus";
 import { isAbort, LaneFullError, LaneTimeoutError, SessionLanes } from "./session_lanes";
 import { CollectedReply, RunChannel, RunRequest, RunTarget } from "./types";
 import type { PrivacyService, PrivacyTurn } from "../privacy/privacy_service";
+import { AUTO_PROVIDER, AutoRouter, isTier } from "../routing/auto_router";
+import { FallbackLLM } from "../routing/fallback_llm";
+import { IMAGES_PACK } from "../images/image_tools";
 
 export type AgentRuntimeDeps = {
     messageService: MessageService;
@@ -34,6 +38,10 @@ export type AgentRuntimeDeps = {
     events?: EventBus;
     // Masks sensitive data or keeps it on a local model (core/privacy).
     privacy?: PrivacyService;
+    // Summarizes long chats in the background after a reply (core/context/compactor.ts).
+    compactor?: ChatCompactor;
+    // Auto mode: picks one of the app's models for each message (core/routing).
+    router?: AutoRouter;
 };
 
 // A resolved turn, ready to stream. `prepare()` does everything that can be
@@ -81,9 +89,15 @@ export class AgentRuntime {
         if ("blocked" in target) return target;
 
         const privacy = this.deps.privacy && input ? await this.deps.privacy.begin(req.userId, String(req.sessionId), input) : null;
+        let local = false;
         if (privacy) {
-            ({ target, input } = await this.applyPrivacy(req, target, privacy));
+            ({ target, input, local } = await this.applyPrivacy(req, target, privacy));
             await privacy.save();
+        }
+        // Auto mode decides after privacy, so the router only ever sees the
+        // masked message (and a local-only turn stays local).
+        if (!local && target.kind === "chat" && req.provider === AUTO_PROVIDER && this.deps.router) {
+            target = await this.autoTarget(req, input, target);
         }
         const runId = randomUUID();
         const ready = target;
@@ -99,19 +113,41 @@ export class AgentRuntime {
     // Sensitive data in a plain chat goes to the local model when the user
     // chose that (and one is set up); otherwise it is masked. Agents keep
     // their own model, so their turns are masked.
-    private async applyPrivacy(req: RunRequest, target: RunTarget, privacy: PrivacyTurn): Promise<{ target: RunTarget; input: LLMMessage }> {
+    private async applyPrivacy(req: RunRequest, target: RunTarget, privacy: PrivacyTurn): Promise<{ target: RunTarget; input: LLMMessage; local: boolean }> {
         const local = privacy.wantsLocal;
         if (local && target.kind === "chat") {
             // Strict: a missing local model must not fall back to the cloud default unmasked.
             const routed = await this.resolveTarget({ ...req, provider: local, model: null, strictModel: true }).catch(() => null);
             if (routed && !("blocked" in routed) && routed.kind === "chat") {
                 const input = privacy.useLocal();
-                return { target: { ...routed, run: { ...routed.run, privacy: privacy.tools } }, input };
+                return { target: { ...routed, run: { ...routed.run, privacy: privacy.tools } }, input, local: true };
             }
         }
         const input = privacy.useMask();
         if (target.run) target.run.privacy = privacy.tools;
-        return { target, input };
+        return { target, input, local: false };
+    }
+
+    // An Auto mode turn: the route's models, the first answering and the
+    // others taking over if it fails. `req.model` may name a route
+    // ("advanced": "Redo with a better model").
+    private async autoTarget(req: RunRequest, input: LLMMessage, placeholder: RunTarget): Promise<RunTarget> {
+        const decision = await this.deps.router!.route(input, {
+            userId: req.userId, sessionId: String(req.sessionId), forced: isTier(req.model) ? req.model : null,
+            docsPack: (req.toolPacks ?? []).includes("documents"),
+        });
+        const base = placeholder.run ?? {};
+        const llm = new FallbackLLM(decision, (c) => ({
+            ...base,
+            systemPrompt: this.chatSystemPrompt(req, c.llm, c.model),
+            ...(decision.webSearch && supportsWebSearch(c.provider) ? { webSearch: true } : {}),
+            toolPacks: [...new Set([...(base.toolPacks ?? []), ...(decision.images ? [IMAGES_PACK] : [])])],
+        }));
+        return { kind: "chat", llm, model: decision.candidates[0].model, run: { ...base, systemPrompt: this.chatSystemPrompt(req, decision.candidates[0].llm, decision.candidates[0].model) } };
+    }
+
+    private chatSystemPrompt(req: RunRequest, llm: ILLM, model: string): string {
+        return [`You are Owl Bot, the assistant in the Owl Bot app.\n\n${modelIdentity(llm, model)}`, req.instructions].filter(Boolean).join("\n\n");
     }
 
     // Runs a turn and returns the whole reply (WhatsApp, schedules).
@@ -129,6 +165,12 @@ export class AgentRuntime {
     // ── target resolution ──
     // Precedence: a provider-native agent the chat belongs to, then one of
     // this server's agents, then the plain chat model the caller picked.
+    // The model a chat would answer with now (for "Compact now"): the chat's
+    // agent, or the model picked in the web app.
+    async targetFor(req: Pick<RunRequest, "userId" | "sessionId" | "provider" | "model" | "agentId" | "nativeAgentId">): Promise<RunTarget | BlockedRun> {
+        return this.resolveTarget({ ...req, channel: "web", input: { type: "message", role: "user", content: [] } as unknown as LLMMessage, strictModel: false } as RunRequest);
+    }
+
     private async resolveTarget(req: RunRequest): Promise<RunTarget | BlockedRun> {
         const userId = req.userId;
         const sessionId = String(req.sessionId);
@@ -174,13 +216,24 @@ export class AgentRuntime {
         const { llm, model } = await this.resolveChatModel(req);
         return {
             kind: "chat", llm, model,
-            run: { systemPrompt: [`You are Owl Bot, the assistant in the Owl Bot app.\n\n${modelIdentity(llm, model)}`, req.instructions].filter(Boolean).join("\n\n"), ...(req.kbScope ? { kbScope: req.kbScope } : {}), toolPacks: req.toolPacks ?? [], ...(req.extraTools?.length ? { extraTools: req.extraTools } : {}), ...(req.limits ? { limits: req.limits } : {}) },
+            run: { systemPrompt: this.chatSystemPrompt(req, llm, model), ...(req.kbScope ? { kbScope: req.kbScope } : {}), toolPacks: req.toolPacks ?? [], ...(req.extraTools?.length ? { extraTools: req.extraTools } : {}), ...(req.limits ? { limits: req.limits } : {}) },
         };
     }
 
     // Only models configured for the server, or on the user's own key — a
     // client can't pick an arbitrary (possibly expensive) model.
     private async resolveChatModel(req: RunRequest): Promise<{ llm: ILLM; model: string }> {
+        // Auto mode: the standard route's model until prepare() routes the message
+        // (also what "Compact now" and background summaries use).
+        if (req.provider === AUTO_PROVIDER && this.deps.router) {
+            if (!(await this.deps.router.enabled())) {
+                if (req.strictModel) throw new ValidationError("Auto mode is turned off — pick a model in the model menu");
+            } else {
+                const c = await this.deps.router.standardTarget();
+                return { llm: c.llm, model: c.model };
+            }
+            return this.resolveChatModel({ ...req, provider: null, model: null, strictModel: false });
+        }
         const provider = req.provider ?? undefined;
         const model = req.model ?? undefined;
         if (this.deps.registry) {
@@ -249,6 +302,8 @@ export class AgentRuntime {
             const ms = Date.now() - startedAt;
             this.deps.events?.publish(req.userId, { type: "run.finished", sessionId: req.sessionId, runId, channel: req.channel, status });
             metrics.turns.inc({ channel: req.channel, target: target.kind, status });
+            // Provider agents keep their own context at the provider.
+            if (status === "done" && target.kind !== "native") this.deps.compactor?.afterTurn(req.userId, req.sessionId, target.llm, target.model);
             metrics.turnDuration.observe(ms / 1000, { channel: req.channel, target: target.kind });
             logger.info({
                 runId, sessionId: req.sessionId, userId: req.userId, channel: req.channel, target: target.kind,
@@ -263,6 +318,8 @@ export class AgentRuntime {
 const defaultLanes = new SessionLanes();
 
 const short = (id: string) => id.slice(0, 8);
+
+const supportsWebSearch = (provider: string) => provider === "anthropic" || provider === "openai";
 
 // Which model is answering. Without it a model guesses its own identity —
 // DeepSeek, for one, often claims to be Claude or ChatGPT.

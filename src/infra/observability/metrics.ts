@@ -115,6 +115,8 @@ export const metrics = {
     channelMessages: register(new Counter("owl_channel_messages_total", "Messages on messaging apps, by channel and direction")),
     eventsPublished: register(new Counter("owl_events_published_total", "Live events published, by type")),
     skillLoads: register(new Counter("owl_skill_loads_total", "Skills loaded by the assistant")),
+    autoRoutes: register(new Counter("owl_auto_routes_total", "Auto mode decisions, by route and how they were made (rule/model/fallback/forced)")),
+    autoFallbacks: register(new Counter("owl_auto_fallbacks_total", "Auto mode answers moved to the next model after a failure, by provider and code")),
     flowNodes: register(new Counter("owl_flow_nodes_total", "Workflow nodes executed, by type and outcome")),
 };
 

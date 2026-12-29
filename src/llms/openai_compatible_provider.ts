@@ -1,4 +1,4 @@
-import { ChatRunOptions, ILLM, ToolSource } from "../interfaces/illm";
+import { ChatRunOptions, ILLM, SummarizeContext, SummarizeOptions, ToolSource } from "../interfaces/illm";
 import { ToolLoopGuard } from "./tool_loop_guard";
 import { runToolCalls, ToolCallRequest, runToolset } from "./tool_runner";
 import { ContentPart, FileInput, ImageBase64Content, ImageUrlContent, LLMMessage, TextContent, Tool } from "../types/llm_message";
@@ -8,7 +8,10 @@ import { LLMTool } from "../tools/tool_registry";
 import { IDatabaseAdapter } from "../database/idatabaseadapter";
 import { MessageService } from "../service/message_service";
 import { contextEngine } from "../core/context";
-import { estimatedUsageIncrement, usageIncrement } from "./usage_tracking";
+import { estimatedUsage, usageIncrement } from "./usage_tracking";
+import { chatResultSlots, isContextOverflow, OVERFLOW_MESSAGE, pruneToolResults } from "./loop_context";
+import { configuredHistoryTokens, loopBudget } from "../core/context/budget";
+import { estimateTokens as estimateRequestTokens } from "./token_estimate";
 import { TokenCounts } from "../repository/usage_repository";
 import { assertPublicUrl, publicFetch } from "../service/agents/url_guard";
 import { needsTitle } from "./title_policy";
@@ -59,6 +62,10 @@ export class OpenAICompatibleProvider implements ILLM {
     getModel(): string { return this.config.model; }
     getModels(): string[] { return this.config.models ?? [this.config.model]; }
     chat(_m: LLMMessage[], _t?: Tool[]): Promise<LLMResponse> { throw new Error("Method not implemented."); }
+
+    summarize(system: string, text: string, _ctx?: SummarizeContext, opts?: SummarizeOptions) {
+        return this.summarizeText(system, text, opts?.model || this.config.model, opts?.maxTokens);
+    }
 
     async summarizeChat(transcript: string): Promise<string> {
         return (await this.generateTitle(transcript)).title;
@@ -156,7 +163,7 @@ export class OpenAICompatibleProvider implements ILLM {
     // ── one streamed completion ──
     // Yields text deltas as they arrive; returns the full turn at the end.
     private async *streamOnce(body: Record<string, unknown>, signal: AbortSignal): AsyncGenerator<
-        { delta: string },
+        { delta: string; written?: number },
         { text: string; toolCalls: WireToolCall[]; finishReason: string | null; usage: TokenCounts | null; model: string | null; cost?: number }
     > {
         const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
@@ -205,6 +212,9 @@ export class OpenAICompatibleProvider implements ILLM {
                     const choice = evt.choices?.[0];
                     if (!choice) continue;
                     const delta = choice.delta ?? {};
+                    // Reasoning ("reasoning_content" on DeepSeek, "reasoning" on OpenRouter) is billed output too.
+                    const reasoning = delta.reasoning_content ?? delta.reasoning;
+                    if (typeof reasoning === "string" && reasoning) yield { delta: "", written: reasoning.length };
                     if (typeof delta.content === "string" && delta.content) {
                         text += delta.content;
                         yield { delta: delta.content };
@@ -214,7 +224,7 @@ export class OpenAICompatibleProvider implements ILLM {
                         const cur = calls.get(idx) ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } };
                         if (tc.id) cur.id = tc.id;
                         if (tc.function?.name) cur.function.name += tc.function.name;
-                        if (tc.function?.arguments) cur.function.arguments += tc.function.arguments;
+                        if (tc.function?.arguments) { cur.function.arguments += tc.function.arguments; yield { delta: "", written: tc.function.arguments.length }; }
                         if (tc.extra_content) cur.extra_content = tc.extra_content;
                         calls.set(idx, cur);
                     }
@@ -249,6 +259,8 @@ export class OpenAICompatibleProvider implements ILLM {
             sessionId, userId, skillScope: run?.skillScope, model: activeModel, summarize: (system, text) => this.summarizeText(system, text, activeModel),
         });
         for (const u of context.usage) yield usageIncrement(u.usage, u.model, "compaction");
+        // The chat shows "Earlier messages summarized".
+        if (context.compacted) yield { type: "context_compacted", auto: true } as unknown as LLMMessage;
         const history = this.fromInput(context.messages);
         if (run?.systemPrompt) {
             if (history[0]?.role === "system") history[0] = { role: "system", content: `${run.systemPrompt}\n\n${history[0].content}` };
@@ -264,6 +276,9 @@ export class OpenAICompatibleProvider implements ILLM {
         // Ends runaway tool use with one final, tool-less answer.
         const guard = new ToolLoopGuard(run?.limits);
         let wrapUpSent = false;
+        // This turn's tool loop must stay inside the model's context (loop_context.ts).
+        const loopLimit = loopBudget(activeModel, configuredHistoryTokens());
+        let overflowRetried = false;
 
         for (;;) {
             if (signal.aborted) {
@@ -278,6 +293,7 @@ export class OpenAICompatibleProvider implements ILLM {
                 wrapUpSent = true;
                 history.push({ role: "system", content: guard.wrapUpInstruction() });
             }
+            pruneToolResults(history, chatResultSlots, { limit: loopLimit, overhead: estimateRequestTokens({ tools }) });
             const body: Record<string, unknown> = {
                 model: activeModel,
                 messages: history,
@@ -290,16 +306,29 @@ export class OpenAICompatibleProvider implements ILLM {
 
             let turn: { text: string; toolCalls: WireToolCall[]; finishReason: string | null; usage: TokenCounts | null; model: string | null; cost?: number };
             let streamed = "";
+            // Everything the model wrote this call (answer, reasoning, tool arguments), for estimates.
+            let written = 0;
             try {
                 const gen = this.streamOnce(body, signal);
                 while (true) {
                     const step = await gen.next();
                     if (step.done) { turn = step.value; break; }
+                    written += step.value.written ?? step.value.delta.length;
+                    if (!step.value.delta) continue;
                     streamed += step.value.delta;
                     yield { type: "message", role: "assistant", content: [{ type: "text", text: step.value.delta }] as ContentPart[] };
                 }
             } catch (err) {
                 // Some services reject parts of the request: retry once without them.
+                // Prompt too long: shorten this turn's tool results harder and try once more.
+                if (err instanceof ProviderHttpError && (err.status === 400 || err.status === 413) && !written && isContextOverflow(err)) {
+                    if (!overflowRetried && pruneToolResults(history, chatResultSlots, { limit: loopLimit * 0.6, overhead: estimateRequestTokens({ tools }), force: true }) > 0) {
+                        overflowRetried = true;
+                        continue;
+                    }
+                    yield errorChunk("context_overflow", OVERFLOW_MESSAGE);
+                    return;
+                }
                 if (err instanceof ProviderHttpError && err.status === 400 && !streamed) {
                     const m = err.message.toLowerCase();
                     if (includeUsage && m.includes("stream_options")) { includeUsage = false; continue; }
@@ -309,9 +338,9 @@ export class OpenAICompatibleProvider implements ILLM {
                         continue;
                     }
                 }
+                // Stopped, or broke while the model was writing: that was still billed.
+                if (signal.aborted || written > 0) yield estimatedUsage(body, written, activeModel);
                 if (signal.aborted) {
-                    // Stopped mid-reply: the input and the text so far were still billed.
-                    yield estimatedUsageIncrement(JSON.stringify(body).length, streamed.length, activeModel);
                     if (streamed) await this.savePartial(sessionId, streamed, activeModel);
                     yield { type: "cancelled", content: [{ type: "aborted", text: "Request cancelled." }] };
                     return;
@@ -324,6 +353,12 @@ export class OpenAICompatibleProvider implements ILLM {
                 guard.addTokens(turn.usage.input_tokens + turn.usage.output_tokens);
                 const inc = usageIncrement(turn.usage, turn.model ?? activeModel);
                 yield (turn.cost !== undefined ? { ...inc, cost_usd: turn.cost } : inc) as LLMMessage;
+            } else {
+                // The service sent no usage (some don't support it, or it rejected
+                // stream_options): bill an estimate rather than nothing.
+                const inc = estimatedUsage(body, written, turn.model ?? activeModel) as unknown as { usage: TokenCounts };
+                guard.addTokens(inc.usage.input_tokens + inc.usage.output_tokens);
+                yield inc as unknown as LLMMessage;
             }
 
             if (turn.text) {
@@ -346,7 +381,9 @@ export class OpenAICompatibleProvider implements ILLM {
 
             if (!turn.toolCalls.length) {
                 if (turn.finishReason === "length") {
-                    yield errorChunk("max_tokens", "Response was cut off (max_tokens reached).");
+                    yield errorChunk("max_tokens", turn.text
+                        ? "Response was cut off (max_tokens reached)."
+                        : "The model used its whole output limit thinking and wrote no answer. Try again, or ask for a shorter answer.");
                 }
                 yield { content: "", isDone: true, sources: sources.size ? [...sources] : undefined };
                 return;
@@ -404,11 +441,11 @@ export class OpenAICompatibleProvider implements ILLM {
 
     // One-shot completion for the context engine's summaries. Uses the chat's
     // model: a user's key may only allow the models they listed.
-    private async summarizeText(system: string, text: string, model: string): Promise<{ text: string; usage?: TokenCounts; model?: string }> {
+    private async summarizeText(system: string, text: string, model: string, maxTokens = 6000): Promise<{ text: string; usage?: TokenCounts; model?: string }> {
         const res = await publicFetch(`${this.baseUrl}/chat/completions`, {
             method: "POST",
             headers: this.headers(),
-            body: JSON.stringify({ model, max_tokens: 1500, messages: [{ role: "system", content: system }, { role: "user", content: text }] }),
+            body: JSON.stringify({ model, max_tokens: maxTokens, messages: [{ role: "system", content: system }, { role: "user", content: text }] }),
             signal: AbortSignal.timeout(90_000),
         });
         if (!res.ok) throw new Error(`summary request failed (${res.status})`);
@@ -446,6 +483,7 @@ export class OpenAICompatibleProvider implements ILLM {
 }
 
 // ── helpers ──
+
 function textParts(content: LLMMessage["content"]): string[] {
     if (typeof content === "string") return content ? [content] : [];
     if (!Array.isArray(content)) return [];

@@ -1,0 +1,123 @@
+{
+  "name": "owlbot-code",
+  "displayName": "Owl Bot Code",
+  "description": "A coding agent in VS Code, on your Owl Bot models and agents: chat about your code, review its edits as diffs, run commands with your approval.",
+  "version": "0.1.0",
+  "publisher": "owlbot",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["AI", "Programming Languages", "Other"],
+  "keywords": ["owl bot", "ai", "coding agent", "chat"],
+  "main": "./dist/extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In a folder you haven't trusted, Owl Bot Code can read and search the code but can't edit files or run commands."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "owlbot", "title": "Owl Bot Code", "icon": "media/owl.svg" }
+      ]
+    },
+    "views": {
+      "owlbot": [
+        { "type": "webview", "id": "owlbot.chat", "name": "Chat" }
+      ]
+    },
+    "commands": [
+      { "command": "owlbot.newChat", "title": "New Chat", "category": "Owl Bot", "icon": "$(add)" },
+      { "command": "owlbot.focus", "title": "Open Chat", "category": "Owl Bot" },
+      { "command": "owlbot.setApiKey", "title": "Set API Key", "category": "Owl Bot", "icon": "$(key)" },
+      { "command": "owlbot.signOut", "title": "Remove API Key", "category": "Owl Bot" },
+      { "command": "owlbot.setMode", "title": "Choose Mode (Ask / Edits / Auto)", "category": "Owl Bot" },
+      { "command": "owlbot.explain", "title": "Explain This", "category": "Owl Bot" },
+      { "command": "owlbot.fix", "title": "Fix This", "category": "Owl Bot" },
+      { "command": "owlbot.tests", "title": "Write Tests for This", "category": "Owl Bot" },
+      { "command": "owlbot.addToChat", "title": "Add Selection to Chat", "category": "Owl Bot" },
+      { "command": "owlbot.fixDiagnostic", "title": "Fix with Owl Bot", "category": "Owl Bot" },
+      { "command": "owlbot.acceptEdit", "title": "Accept Edit", "category": "Owl Bot", "icon": "$(check)" },
+      { "command": "owlbot.rejectEdit", "title": "Reject Edit", "category": "Owl Bot", "icon": "$(close)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "owlbot.newChat", "when": "view == owlbot.chat", "group": "navigation@1" },
+        { "command": "owlbot.setApiKey", "when": "view == owlbot.chat", "group": "navigation@2" }
+      ],
+      "editor/context": [
+        { "submenu": "owlbot.editor", "group": "1_owlbot" }
+      ],
+      "owlbot.editor": [
+        { "command": "owlbot.explain", "group": "1@1" },
+        { "command": "owlbot.fix", "group": "1@2" },
+        { "command": "owlbot.tests", "group": "1@3" },
+        { "command": "owlbot.addToChat", "when": "editorHasSelection", "group": "2@1" }
+      ],
+      "editor/title": [
+        { "command": "owlbot.acceptEdit", "when": "owlbot.reviewing && resourceScheme == owlbot-proposed", "group": "navigation@1" },
+        { "command": "owlbot.rejectEdit", "when": "owlbot.reviewing && resourceScheme == owlbot-proposed", "group": "navigation@2" }
+      ],
+      "commandPalette": [
+        { "command": "owlbot.fixDiagnostic", "when": "false" },
+        { "command": "owlbot.acceptEdit", "when": "owlbot.reviewing" },
+        { "command": "owlbot.rejectEdit", "when": "owlbot.reviewing" }
+      ]
+    },
+    "submenus": [
+      { "id": "owlbot.editor", "label": "Owl Bot" }
+    ],
+    "keybindings": [
+      { "command": "owlbot.focus", "key": "ctrl+alt+o", "mac": "cmd+alt+o" },
+      { "command": "owlbot.addToChat", "key": "ctrl+alt+l", "mac": "cmd+alt+l", "when": "editorHasSelection" }
+    ],
+    "configuration": {
+      "title": "Owl Bot Code",
+      "properties": {
+        "owlbot.baseUrl": {
+          "type": "string",
+          "default": "http://localhost:3000",
+          "description": "Your Owl Bot server's address.",
+          "scope": "application"
+        },
+        "owlbot.defaultMode": {
+          "type": "string",
+          "enum": ["ask", "edits", "auto"],
+          "enumDescriptions": [
+            "Every edit and command asks first",
+            "File edits run without asking, commands ask",
+            "Edits and commands run without asking (deny rules still apply)"
+          ],
+          "default": "ask",
+          "description": "How much Owl Bot asks before changing things, when a chat starts."
+        },
+        "owlbot.maxRounds": {
+          "type": "integer", "default": 100, "minimum": 1, "maximum": 200,
+          "description": "Tool rounds per answer."
+        },
+        "owlbot.maxMinutes": {
+          "type": "integer", "default": 60, "minimum": 1, "maximum": 180,
+          "description": "Minutes per answer."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p webview",
+    "package": "node build.mjs --production && vsce package --no-dependencies --skip-license --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0",
+    "highlight.js": "^11.10.0",
+    "marked": "^14.1.0"
+  }
+}

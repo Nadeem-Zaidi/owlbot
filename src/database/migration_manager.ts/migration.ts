@@ -1552,6 +1552,130 @@ export const migration_20270101100000: Migration = {
   ]
 };
 
+export const migration_20270102100000: Migration = {
+  version: "20270102100000",
+  description: "Usage rows say whether the provider reported them or they were estimated, and what they cost",
+  up: [
+    // true: the provider billed the call but didn't report usage (Stop, broken stream); the numbers are estimates.
+    `ALTER TABLE token_usage ADD COLUMN IF NOT EXISTS estimated BOOLEAN NOT NULL DEFAULT false`,
+    // US dollars at the time of the call (the provider's figure or the price list); NULL: unpriced model.
+    `ALTER TABLE token_usage ADD COLUMN IF NOT EXISTS cost_usd NUMERIC(14, 8)`,
+  ],
+  down: [
+    `ALTER TABLE token_usage DROP COLUMN IF EXISTS cost_usd`,
+    `ALTER TABLE token_usage DROP COLUMN IF EXISTS estimated`,
+  ]
+};
+
+export const migration_20270103100000: Migration = {
+  version: "20270103100000",
+  description: "Model prices live in the database (with history and approvals) and daily checks against provider bills",
+  up: [
+    // US dollars per million tokens. The price used for a model is its newest
+    // active row whose effective_from has passed; older rows are the history.
+    `CREATE TABLE IF NOT EXISTS model_prices (
+       id BIGSERIAL PRIMARY KEY,
+       model TEXT NOT NULL,
+       input_usd NUMERIC(12, 6) NOT NULL,
+       output_usd NUMERIC(12, 6) NOT NULL,
+       cache_read_usd NUMERIC(12, 6) NOT NULL,
+       cache_write_usd NUMERIC(12, 6) NOT NULL,
+       effective_from TIMESTAMPTZ NOT NULL DEFAULT now(),
+       source TEXT NOT NULL CHECK (source IN ('seed', 'manual', 'sync')),
+       status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'rejected')),
+       note TEXT,
+       created_by TEXT,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       decided_by TEXT,
+       decided_at TIMESTAMPTZ
+     )`,
+    `CREATE INDEX IF NOT EXISTS model_prices_model_idx ON model_prices (model, status, effective_from DESC)`,
+    // Seeding runs on every start; this keeps it to one row per model even when several processes start together.
+    `CREATE UNIQUE INDEX IF NOT EXISTS model_prices_seed_uniq ON model_prices (model) WHERE source = 'seed'`,
+    // One row per provider and UTC day: what the provider billed vs. what token_usage recorded.
+    `CREATE TABLE IF NOT EXISTS cost_reconciliations (
+       day DATE NOT NULL,
+       provider TEXT NOT NULL,
+       billed_usd NUMERIC(14, 6) NOT NULL,
+       recorded_usd NUMERIC(14, 6) NOT NULL,
+       diff_pct NUMERIC(10, 2),
+       checked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       PRIMARY KEY (day, provider)
+     )`,
+  ],
+  down: [
+    `DROP TABLE IF EXISTS cost_reconciliations`,
+    `DROP TABLE IF EXISTS model_prices`,
+  ]
+};
+
+export const migration_20270104100000: Migration = {
+  version: "20270104100000",
+  description: "Auto mode decisions, to learn which kinds of message need a stronger model",
+  up: [
+    // One row per Auto mode message (no message text). escalated: the user asked
+    // the strongest model the same question again soon after.
+    `CREATE TABLE IF NOT EXISTS auto_route_log (
+       id BIGSERIAL PRIMARY KEY,
+       user_id TEXT NOT NULL,
+       session_id TEXT,
+       task TEXT NOT NULL,
+       difficulty SMALLINT NOT NULL,
+       tier TEXT NOT NULL,
+       provider TEXT,
+       model TEXT,
+       decided_by TEXT NOT NULL,
+       escalated BOOLEAN NOT NULL DEFAULT false,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS auto_route_log_time_idx ON auto_route_log (created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS auto_route_log_session_idx ON auto_route_log (session_id, created_at DESC)`,
+  ],
+  down: [`DROP TABLE IF EXISTS auto_route_log`]
+};
+
+export const migration_20270105100000: Migration = {
+  version: "20270105100000",
+  description: "Prepaid credit: a ledger of top-ups and monthly platform fees, and Razorpay top-up orders",
+  up: [
+    // started_at: usage is charged to the balance from this moment on.
+    `CREATE TABLE IF NOT EXISTS credit_wallets (
+       user_id     TEXT PRIMARY KEY,
+       started_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    // Money in (+: top-up, welcome, adjustment) and out (-: platform fee, refund).
+    // Usage isn't written here: it is the stored cost of token_usage rows.
+    `CREATE TABLE IF NOT EXISTS credit_ledger (
+       id          BIGSERIAL PRIMARY KEY,
+       user_id     TEXT NOT NULL,
+       kind        TEXT NOT NULL CHECK (kind IN ('topup', 'welcome', 'platform_fee', 'refund', 'adjustment')),
+       amount_usd  NUMERIC(14, 6) NOT NULL,
+       period      TEXT,
+       payment_id  TEXT,
+       note        TEXT,
+       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS credit_ledger_user_idx ON credit_ledger (user_id, created_at DESC)`,
+    // A payment is credited (or refunded) once; the fee is charged once a month.
+    `CREATE UNIQUE INDEX IF NOT EXISTS credit_ledger_payment_uq ON credit_ledger (payment_id, kind) WHERE payment_id IS NOT NULL`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS credit_ledger_fee_uq ON credit_ledger (user_id, period) WHERE kind = 'platform_fee'`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS credit_ledger_welcome_uq ON credit_ledger (user_id) WHERE kind = 'welcome'`,
+    `CREATE TABLE IF NOT EXISTS credit_orders (
+       id           TEXT PRIMARY KEY,
+       user_id      TEXT NOT NULL,
+       credit_usd   NUMERIC(10, 2) NOT NULL,
+       amount       BIGINT NOT NULL,
+       currency     TEXT NOT NULL,
+       status       TEXT NOT NULL DEFAULT 'created',
+       payment_id   TEXT,
+       created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+       updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS credit_orders_user_idx ON credit_orders (user_id, created_at DESC)`,
+  ],
+  down: [`DROP TABLE IF EXISTS credit_orders`, `DROP TABLE IF EXISTS credit_ledger`, `DROP TABLE IF EXISTS credit_wallets`]
+};
+
 export const migrations: Migration[] = [
 
   migration_20260607120000,
@@ -1595,5 +1719,9 @@ export const migrations: Migration[] = [
   migration_20261229100000,
   migration_20261230100000,
   migration_20261231100000,
-  migration_20270101100000
+  migration_20270101100000,
+  migration_20270102100000,
+  migration_20270103100000,
+  migration_20270104100000,
+  migration_20270105100000
 ];

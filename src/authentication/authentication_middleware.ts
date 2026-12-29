@@ -79,7 +79,13 @@ export async function checkIdToken(token: string): Promise<DecodedIdToken> {
     let decoded: DecodedIdToken;
     try {
         decoded = await firebaseAdmin.auth().verifyIdToken(token);
-    } catch {
+    } catch (err: any) {
+        // An expired token is normal (the app refreshes it). Anything else — a token
+        // from another Firebase project, a wrong server clock, a malformed token —
+        // would otherwise look like "session expired" for everyone, so log why.
+        if (err?.code !== "auth/id-token-expired") {
+            console.warn(`[auth] rejected an ID token (${err?.code ?? "error"}): ${String(err?.message ?? err).split("\n")[0].slice(0, 200)}`);
+        }
         throw new AuthError(401, "token_invalid", "Your session has expired. Please sign in again.");
     }
     if (!SIGN_IN_PROVIDERS.has(decoded.firebase?.sign_in_provider)) {

@@ -18,9 +18,8 @@ export function createBillingRouter(billing: BillingService): Router {
     const r = Router();
     const uid = (req: Request) => req.user!.sub;
     r.get("/", h(async (req, res) => res.json(await billing.overview(uid(req), req.user?.email))));
-    r.post("/subscribe", h(async (req, res) => res.json(await billing.subscribe(uid(req), req.user?.email, req.body?.plan, req.body?.period))));
-    r.post("/verify", h(async (req, res) => res.json(await billing.verifyCheckout(uid(req), req.body))));
-    r.post("/cancel", h(async (req, res) => res.json(await billing.cancel(uid(req)))));
+    r.post("/topup", h(async (req, res) => res.json(await billing.startTopup(uid(req), req.user?.email, req.body?.usd))));
+    r.post("/verify", h(async (req, res) => res.json(await billing.verifyTopup(uid(req), req.body))));
     return r;
 }
 

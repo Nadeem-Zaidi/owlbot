@@ -16,7 +16,9 @@ import { BillingService } from "../service/billing/billing_service";
 import { ModelRegistry } from "../service/model_registry";
 import { AgentRuntime } from "../core/runtime";
 import { DOCUMENTS_PACK } from "../core/documents/document_tools";
+import { IMAGES_PACK } from "../core/images/image_tools";
 import { createContainerFileHandler } from "../core/code_interpreter/container_files";
+import { ChatCompactor, CompactError } from "../core/context/compactor";
 dotenv.config();
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY ?? "";
 const MAX_PINNED = 50;
@@ -50,6 +52,8 @@ export class ChatMessages extends BaseRouter<MessageService> {
     // Runs every chat turn (shared with WhatsApp and schedules). Set from
     // main.ts; built from the fields above when not set (tests).
     runtime?: AgentRuntime;
+    // Chat compaction: "Compact now" and whether a chat is summarized. Set from main.ts.
+    compactor?: ChatCompactor;
     // Puts back the values the privacy router masked in stored messages.
     privacy?: { reveal<T>(sessionId: string, userId: string, value: T): Promise<T> };
 
@@ -184,6 +188,45 @@ export class ChatMessages extends BaseRouter<MessageService> {
 
 
 
+        // Whether older messages of this chat are summarized for the model, and
+        // up to which stored message (the chat shows a divider there).
+        this.router.get("/context/:sessionId", this.asyncHandler(async (req, res) => {
+            const sessionId = String(req.params.sessionId ?? "");
+            if (!sessionId) throw new InvalidSession();
+            if (!(await this.service.isSessionValid(sessionId, req.user!.sub))) throw new SessionValidationError();
+            const state = this.compactor ? await this.compactor.state(sessionId) : { summarized: false, uptoIndex: 0 };
+            return res.json({ enabled: !!this.compactor, ...state });
+        }));
+
+        // "Compact now": summarize everything but the latest turn, with the
+        // chat's model (or the one picked in the composer), optionally focused.
+        this.router.post("/compact/:sessionId", this.asyncHandler(async (req, res) => {
+            const sessionId = String(req.params.sessionId ?? "");
+            const userId = req.user!.sub;
+            if (!sessionId) throw new InvalidSession();
+            if (!(await this.service.isSessionValid(sessionId, userId))) throw new SessionValidationError();
+            if (!this.compactor) return res.status(409).json({ message: "Chat summaries aren't available on this server." });
+            const body = req.body ?? {};
+            const focus = typeof body.focus === "string" ? body.focus.slice(0, 500) : undefined;
+            const target = await this.getRuntime().targetFor({
+                userId, sessionId,
+                provider: typeof body.provider === "string" ? body.provider : undefined,
+                model: typeof body.model === "string" ? body.model : undefined,
+                agentId: typeof body.agentId === "string" ? body.agentId : undefined,
+            });
+            if ("blocked" in target) return res.status(409).json({ message: target.blocked });
+            if (target.kind === "native") return res.status(409).json({ message: "Provider agents keep their own context at the provider, so there's nothing to compact here." });
+            try {
+                const out = await this.compactor.compactNow(userId, sessionId, target.llm, target.model, focus);
+                const state = await this.compactor.state(sessionId);
+                return res.json({ compacted: out.compacted, summarizedMessages: out.summarizedMessages, ...state,
+                    ...(out.compacted ? {} : { message: "There's nothing older to summarize yet." }) });
+            } catch (err) {
+                if (err instanceof CompactError) return res.status(err.status).json({ message: err.message });
+                throw err;
+            }
+        }));
+
         this.router.post("/chat_stream", this.asyncHandler(async (req, res) => {
             const { llmMessage, currentSessionId, provider, model, agentId, nativeAgentId, toolPacks }: { llmMessage: LLMMessage, currentSessionId: any, provider?: string, model?: string, agentId?: string, nativeAgentId?: string, toolPacks?: unknown } = req.body;
             // Session check, attachments, agent and model choice all happen in
@@ -200,7 +243,7 @@ export class ChatMessages extends BaseRouter<MessageService> {
                 agentId: typeof agentId === "string" ? agentId : undefined,
                 nativeAgentId: typeof nativeAgentId === "string" ? nativeAgentId : undefined,
                 // Only packs this server knows ("documents" = Word & Excel).
-                toolPacks: Array.isArray(toolPacks) && toolPacks.includes(DOCUMENTS_PACK) ? [DOCUMENTS_PACK] : [],
+                toolPacks: Array.isArray(toolPacks) ? [DOCUMENTS_PACK, IMAGES_PACK].filter((p) => toolPacks.includes(p)) : [],
                 ...(req.workspace ? { kbScope: kbScope(req) } : {}),
                 ...desktopAccess(req),
             });
@@ -253,6 +296,10 @@ export class ChatMessages extends BaseRouter<MessageService> {
                 "heartbeat",
                 // Privacy router: what was masked, or that a local model answered.
                 "privacy",
+                // Older messages were summarized for this turn.
+                "context_compacted",
+                // Auto mode: which model answers, and why.
+                "auto_route",
             ]);
 
             for await (const chunk of prepared.stream(abortController.signal)) {

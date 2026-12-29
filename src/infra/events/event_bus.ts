@@ -6,7 +6,9 @@ import { metrics } from "../observability";
 // only ids and states, never message content.
 export type LiveEvent =
     | { type: "run.started"; sessionId: string; runId: string; channel: string }
-    | { type: "run.finished"; sessionId: string; runId: string; channel: string; status: string };
+    | { type: "run.finished"; sessionId: string; runId: string; channel: string; status: string }
+    // Older messages of a chat were folded into its summary (auto: in the background after a reply).
+    | { type: "context.compacted"; sessionId: string; auto: boolean; messages: number };
 
 type Listener = (userId: string, event: LiveEvent) => void;
 

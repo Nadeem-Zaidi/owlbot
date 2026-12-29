@@ -35,7 +35,8 @@ export type NativeTurnEvent =
     | { type: "screenshot"; id: string; image: string }
     | { type: "tool_start"; id: string; name: string; input?: unknown }
     | { type: "tool_end"; id: string; name: string; output?: string; isError?: boolean }
-    | { type: "usage"; usage: Partial<TokenCounts>; model?: string }
+    // estimated: the provider billed the call but didn't report usage; these are our estimates.
+    | { type: "usage"; usage: Partial<TokenCounts>; model?: string; estimated?: boolean }
     // A file the agent made in its sandbox, downloaded for the user.
     | { type: "file"; filename: string; mime: string; data: Buffer }
     | { type: "error"; message: string };

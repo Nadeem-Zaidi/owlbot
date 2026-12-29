@@ -32,6 +32,20 @@ export function safeFileName(raw: unknown, fallback: string, ext: "docx" | "xlsx
     return `${base || fallback}.${ext}`;
 }
 
+// The Python builder's spec for a Word file, from the assistant's or the
+// SDK's arguments, and the file's name.
+function wordSpec(args: any): { filename: string; spec: Record<string, unknown> } {
+    const title = String(args?.title ?? "").trim().slice(0, 200);
+    const spec: Record<string, unknown> = { title, subtitle: String(args?.subtitle ?? "").slice(0, 300), markdown: String(args?.markdown ?? "") };
+    // Layout options the assistant picks per document (the Python builder validates them).
+    for (const k of ["branding", "show_title", "show_date", "cover_page", "toc", "page_numbers"]) {
+        if (typeof args?.[k] === "boolean") spec[k] = args[k];
+    }
+    if (args?.orientation === "landscape" || args?.orientation === "portrait") spec.orientation = args.orientation;
+    if (typeof args?.page_size === "string" && /^(a4|letter)$/i.test(args.page_size)) spec.page_size = args.page_size;
+    return { filename: safeFileName(args?.filename || title, "Document", "docx"), spec };
+}
+
 // Word and Excel files made by the assistant. The Python service builds
 // them (DocumentBuilder); they're stored in S3 under generated/<user>/ —
 // outside the knowledge base, so they don't show up as documents there.
@@ -39,15 +53,15 @@ export class DocumentService {
     constructor(private repo: DocumentRepository, private storage: IFileStore) {}
 
     async createWord(userId: string, sessionId: string | null, args: any): Promise<GeneratedFileDto> {
-        const title = String(args?.title ?? "").trim().slice(0, 200);
-        const spec: Record<string, unknown> = { title, subtitle: String(args?.subtitle ?? "").slice(0, 300), markdown: String(args?.markdown ?? "") };
-        // Layout options the assistant picks per document (the Python builder validates them).
-        for (const k of ["branding", "show_title", "show_date", "cover_page", "toc", "page_numbers"]) {
-            if (typeof args?.[k] === "boolean") spec[k] = args[k];
-        }
-        if (args?.orientation === "landscape" || args?.orientation === "portrait") spec.orientation = args.orientation;
-        if (typeof args?.page_size === "string" && /^(a4|letter)$/i.test(args.page_size)) spec.page_size = args.page_size;
-        return this.create(userId, sessionId, "word", safeFileName(args?.filename || title, "Document", "docx"), spec);
+        const { filename, spec } = wordSpec(args);
+        return this.create(userId, sessionId, "word", filename, spec);
+    }
+
+    // A Word file built with the user's document style, not stored anywhere:
+    // the caller decides where it goes (the SDK saves it to the user's storage).
+    async buildWord(userId: string, args: any): Promise<{ buffer: Buffer; filename: string; mime: string }> {
+        const { filename, spec } = wordSpec(args);
+        return { buffer: await this.build(userId, "word", spec), filename, mime: WORD_MIME };
     }
 
     async createExcel(userId: string, sessionId: string | null, args: any): Promise<GeneratedFileDto> {
@@ -55,11 +69,16 @@ export class DocumentService {
         return this.create(userId, sessionId, "excel", safeFileName(args?.filename || args?.title, "Spreadsheet", "xlsx"), spec);
     }
 
-    private async create(userId: string, sessionId: string | null, kind: "word" | "excel", filename: string, spec: unknown) {
+    private async build(userId: string, kind: "word" | "excel", spec: unknown): Promise<Buffer> {
         const style = await this.repo.getStyle(userId);
         const content = await buildDocument(kind, spec, style ? { company: style.company, color: style.color, font: style.font, footer: style.footer, currency: style.currency } : {}, kind === "word" ? style?.logo : null)
             .catch((err) => { throw err instanceof DocumentSpecError ? new DocumentError(err.message) : err; });
         if (content.length > MAX_FILE_BYTES) throw new DocumentError("The file is too large — split it into smaller documents.");
+        return content;
+    }
+
+    private async create(userId: string, sessionId: string | null, kind: "word" | "excel", filename: string, spec: unknown) {
+        const content = await this.build(userId, kind, spec);
         const id = randomUUID();
         const mime = kind === "word" ? WORD_MIME : EXCEL_MIME;
         const prefix = `generated/${userId}/${id}/`;

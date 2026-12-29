@@ -1,3 +1,5 @@
+import { ChatCompactor } from "./core/context/compactor";
+import { configuredHistoryTokens } from "./core/context/budget";
 import "dotenv/config";   // ← add this at the very top
 import { createWorkspaceRouter } from "./routes/workspace_routes";
 import { setWorkspaceService } from "./core/workspaces/workspace_context";
@@ -82,6 +84,12 @@ import { SettingsRepository } from "./repository/settings_repository";
 import { SettingsService } from "./service/settings_service";
 import { WhatsAppManager } from "./service/whatsapp_manager";
 import { createAdminRouter } from "./routes/admin_routes";
+import { PriceBook } from "./service/pricing/price_book";
+import { AutoRouter } from "./core/routing/auto_router";
+import { AutoRouteRepository } from "./repository/auto_route_repository";
+import type { ILLM } from "./interfaces/illm";
+import { ImageService } from "./core/images/image_service";
+import { createImageTools } from "./core/images/image_tools";
 import { ArtifactRepository } from "./repository/artifact_repository";
 import { createArtifactTools } from "./tools/artifact_tools";
 import { createChartTools } from "./tools/chart_tools";
@@ -95,6 +103,7 @@ import { createSkillTools, SkillIndexEngine, SkillService } from "./core/skills"
 import { SkillRepository } from "./repository/skill_repository";
 import { DocumentService } from "./core/documents/document_service";
 import { createDocumentTools } from "./core/documents/document_tools";
+import { CloudFiles } from "./core/documents/cloud_files";
 import { DocumentRepository } from "./repository/document_repository";
 import { createDocumentRouter } from "./routes/document_routes";
 import { createSkillRouter } from "./routes/skill_routes";
@@ -208,12 +217,12 @@ async function wa() {
     const { providers, defaultProvider } = LLMFactory.createAllFromEnv(chatMessageService, toolRegistry, s3Client);
     // Record token usage for every chat turn, whichever feature started it.
     const usageRepo = new UsageRepository(db);
-    // Subscriptions (Razorpay) and the monthly token quota of each plan.
+    // Subscriptions (Razorpay) and each plan's monthly allowance in credits (cost-based).
     const billing = new BillingService(new BillingRepository(db));
     // Developer API keys (sk-owl-…) for the SDK and owlbot-code.
     const apiKeys = new ApiKeyService(new ApiKeyRepository(db));
-    UsageTrackingLLM.quotaGate = (userId) => billing.checkAllowed(userId);
-    console.log(`[billing] payments ${billing.paymentsEnabled ? "on" : "off (no Razorpay keys)"}; quotas ${process.env.BILLING_ENABLED === "true" ? "enforced" : "not enforced (BILLING_ENABLED != true)"}`);
+    UsageTrackingLLM.quotaGate = (userId, pendingUsd) => billing.checkAllowed(userId, pendingUsd);
+    console.log(`[billing] payments ${billing.paymentsEnabled ? "on" : "off (no Razorpay keys)"}; credit ${process.env.BILLING_ENABLED === "true" ? "enforced" : "not enforced (BILLING_ENABLED != true)"}`);
     for (const [id, llm] of providers) providers.set(id, new UsageTrackingLLM(llm, usageRepo));
     console.log(`[app] LLM providers: ${[...providers.keys()].join(", ")} (default: ${defaultProvider})`);
     // The server's providers plus each user's own API keys (BYOK).
@@ -226,14 +235,30 @@ async function wa() {
         tools: toolRegistry,
         fileStore: s3Client,
     });
+    // Model prices come from the database (admin "Model prices" page); where
+    // jobs run, they're checked daily against a public price list and the
+    // providers' real bills (ANTHROPIC_ADMIN_KEY / OPENAI_ADMIN_KEY).
+    const priceBook = new PriceBook({ db, platformModels: () => modelRegistry.platformModels() });
+    await priceBook.init();
+    if (hostsJobs) priceBook.startDailyJobs();
+    // Images on request (generate_image, "images" pack) with OpenAI's image model.
+    const imageService = OPENAI_API_KEY && process.env.IMAGES_ENABLED !== "false"
+        ? new ImageService({ apiKey: OPENAI_API_KEY, docs: documentService, usage: usageRepo, quota: (userId) => billing.checkAllowed(userId) })
+        : null;
+    const imageTools = imageService ? createImageTools(imageService) : [];
+    for (const t of imageTools) toolRegistry.registerBuiltin(t);
+    // Auto mode: each message goes to the cheapest model that can answer it
+    // well (routes edited by the owner on the "Auto mode" page).
+    const autoRouter = new AutoRouter({ platform: providers as Map<string, ILLM>, settings: new SettingsRepository(db), log: new AutoRouteRepository(db), imagesAvailable: !!imageService });
+    modelRegistry.autoMode = autoRouter;
     const knowledgeBase = new KnowledgeBase(s3Client, embedder, vectorDb);
     // What part of a chat's history each request carries: recent messages
     // plus a running summary of older ones (CONTEXT_ENGINE=window keeps the
     // old behaviour: newest messages only, older ones dropped).
     if ((process.env.CONTEXT_ENGINE ?? "summary") !== "window") {
-        const historyTokens = Number(process.env.CONTEXT_HISTORY_TOKENS) || 24_000;
+        const historyTokens = configuredHistoryTokens();
         setContextEngine(new SummaryContextEngine(new SessionSummaryRepository(db), { historyTokens }));
-        console.log(`[context] summary engine on (history budget ~${historyTokens} tokens per request)`);
+        console.log(`[context] summary engine on (history budget ~${historyTokens} tokens per request, capped per model; older turns trimmed first)`);
     }
     setContextEngine(new SkillIndexEngine(contextEngine(), skillService));
     if (memoryEnabled) setContextEngine(new MemoryRecallEngine(contextEngine(), memoryService));
@@ -265,7 +290,7 @@ async function wa() {
         embed,
         usage: usageRepo,
         registry: modelRegistry,
-        alwaysTools: [...artifactTools, ...chartTools, ...memoryTools, ...skillTools, ...documentTools, ...automationTools],
+        alwaysTools: [...artifactTools, ...chartTools, ...memoryTools, ...skillTools, ...documentTools, ...automationTools, ...imageTools],
         // Commands on the user's own computer, through the desktop app (owner only, approved each time).
         localCommandTool: createLocalCommandTool(localCommands),
     });
@@ -310,7 +335,11 @@ async function wa() {
             .map((p) => ({ id: p.id, label: p.label })),
         setTitle: (sessionId, userId, title) => chatMessageService.updateTitle(sessionId, userId, title),
     });
+    // Summarizes long chats in the background after replies, and on "Compact now".
+    const compactor = new ChatCompactor({ messages: chatMessageService, events });
     const runtime = new AgentRuntime({
+        compactor,
+        router: autoRouter,
         events,
         privacy: privacyService,
         messageService: chatMessageService,
@@ -327,6 +356,7 @@ async function wa() {
     chatRoutes.registry = modelRegistry;
     chatRoutes.runtime = runtime;
     chatRoutes.privacy = privacyService;
+    chatRoutes.compactor = compactor;
     apiHistory.reveal = (sessionId, userId, rows) => privacyService.reveal(sessionId, userId, rows);
     const storageRoutes = new StorageRoutes(s3Client, embedder, knowledgeBase);
 
@@ -538,7 +568,7 @@ async function wa() {
         { path: "/api/automations", router: createAutomationRouter(automationService) },
         // Export / import agents and Agent Studio projects as JSON.
         { path: "/api/portable", router: createPortableRouter(new PortableService({ agentRepo, agents: agentService, studio: studioService, skills: skillService, kb: knowledgeBase })) },
-        { path: "/api/admin", router: createAdminRouter(settingsService, whatsappManager, { manager: telegramManager, verify: (t) => telegramBotInfo(t) }, { whatsapp: whatsappControl, telegram: telegramControl }) },
+        { path: "/api/admin", router: createAdminRouter(settingsService, whatsappManager, { manager: telegramManager, verify: (t) => telegramBotInfo(t) }, { whatsapp: whatsappControl, telegram: telegramControl }, priceBook, autoRouter) },
         { path: "/api/telegram", router: createTelegramRouter(chatMessageService, telegramLinks, telegramControl, settingsService) },
     ], [
         { path: "/api/billing/webhook", router: createBillingWebhookRouter(billing) },
@@ -553,6 +583,8 @@ async function wa() {
             nativeAgents: nativeAgentService,
             sessionLink: (sessionId, userId) => nativeRepo.sessionLink(sessionId, userId),
             files: documentService,
+            documents: documentService,
+            cloudFiles: new CloudFiles(s3Client, (file, prefix) => knowledgeBase.ingest(file, prefix)),
             history: apiHistory,
             tagSession: (sessionId, keyId) => sessionRepo.setApiKey(sessionId, keyId),
             clientTools: new ClientToolBroker(),
