@@ -37,7 +37,7 @@ export class OpenAINativeBackend implements NativeBackend {
             name: spec.name,
             model: spec.model,
             instructions: spec.instructions || null,
-            metadata: { app: "owlbot", ...(spec.description ? { description: spec.description.slice(0, 500) } : {}) },
+            metadata: { app: "gluon", ...(spec.description ? { description: spec.description.slice(0, 500) } : {}) },
             tools: list,
         };
     }
@@ -173,7 +173,7 @@ export class OpenAINativeBackend implements NativeBackend {
                 agent_id: o.remoteAgentId,
                 environment: env as any,
                 input: this.input(o, images, [...notes, ...(hosted ? [outputsHint(OUTPUTS_DIR)] : [])]),
-                metadata: { app: "owlbot" },
+                metadata: { app: "gluon" },
                 stream: true,
             }) as any;
         } else {

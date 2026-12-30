@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response, Router } from "express";
 import { LocalCommandBroker, LocalCommandError } from "../core/local_commands/local_command_broker";
 
-// Mounted at /api/local-commands behind Firebase auth. The Owl Bot desktop
+// Mounted at /api/local-commands behind Firebase auth. The Gluon desktop
 // app posts the outcome of a command the user approved (or denied) here.
 export function createLocalCommandRouter(broker: LocalCommandBroker): Router {
     const r = Router();

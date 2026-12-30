@@ -1,7 +1,7 @@
 import { PendingAnswers } from "../../infra/pending_answers";
 import type { ToolDefinition } from "../../types/type";
 
-// Tools that run on the SDK caller's own machine (e.g. owlbot-code reading
+// Tools that run on the SDK caller's own machine (e.g. gluon-code reading
 // and editing files in a project). The caller declares them with the
 // request; the model calls them like any tool; the server sends a
 // `client_tool_request` into the stream and waits for the caller to POST the

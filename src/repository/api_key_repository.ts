@@ -1,6 +1,6 @@
 import { IDatabaseAdapter } from "../database/idatabaseadapter";
 
-// Developer API keys (sk-owl-…) for the Owl Bot SDK. Only a SHA-256 hash of
+// Developer API keys (sk-gluon-…) for the Gluon SDK. Only a SHA-256 hash of
 // each key is stored; the key itself is shown once, when it is created.
 export type ApiKeyRow = {
     id: string;

@@ -147,7 +147,7 @@ export class AgentRuntime {
     }
 
     private chatSystemPrompt(req: RunRequest, llm: ILLM, model: string): string {
-        return [`You are Owl Bot, the assistant in the Owl Bot app.\n\n${modelIdentity(llm, model)}`, req.instructions].filter(Boolean).join("\n\n");
+        return [`You are Gluon, the assistant in the Gluon app.\n\n${modelIdentity(llm, model)}`, req.instructions].filter(Boolean).join("\n\n");
     }
 
     // Runs a turn and returns the whole reply (WhatsApp, schedules).
@@ -183,7 +183,7 @@ export class AgentRuntime {
             });
             if (native && "blocked" in native) return native;
             if (native) {
-                if (req.extraTools?.length) return { blocked: "Provider agents can't use your own tools yet: their tools run at the provider. Use one of your Owl Bot agents or a model instead." };
+                if (req.extraTools?.length) return { blocked: "Provider agents can't use your own tools yet: their tools run at the provider. Use one of your Gluon agents or a model instead." };
                 // Approval prompts need someone watching the web app.
                 const interactive = req.channel === "web";
                 return {

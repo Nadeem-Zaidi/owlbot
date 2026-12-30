@@ -1,7 +1,7 @@
 {
-  "name": "owlbot",
+  "name": "gluon",
   "version": "1.0.0",
-  "description": "owlbot beg",
+  "description": "gluon beg",
   "main": "index.js",
   "scripts": {
     "test": "node -r ts-node/register/transpile-only --test \"tests/**/*.test.ts\"",
@@ -12,7 +12,8 @@
     "start:cluster": "node dist/cluster.js",
     "loadtest": "node scripts/loadtest.js",
     "kb:reindex": "ts-node --transpile-only scripts/reindex_kb.ts",
-    "sync:code-tools": "node scripts/sync-code-tools.js"
+    "sync:code-tools": "node scripts/sync-code-tools.js",
+    "billing:create-plan": "ts-node --transpile-only scripts/create_razorpay_plan.ts"
   },
   "author": "nadeem.zaidi",
   "license": "ISC",

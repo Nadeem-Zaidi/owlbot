@@ -4,8 +4,8 @@ import type { ToPanel } from "./protocol";
 
 chrome.runtime.onInstalled.addListener(() => {
     void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-    chrome.contextMenus.create({ id: "owl-attention", title: "Owl Bot: what needs my attention here?", contexts: ["page"] });
-    chrome.contextMenus.create({ id: "owl-selection", title: "Owl Bot: highlight things like “%s”", contexts: ["selection"] });
+    chrome.contextMenus.create({ id: "gluon-attention", title: "Gluon: what needs my attention here?", contexts: ["page"] });
+    chrome.contextMenus.create({ id: "gluon-selection", title: "Gluon: highlight things like “%s”", contexts: ["selection"] });
 });
 
 // A run the panel picks up when it opens (it may not be open yet).
@@ -13,7 +13,7 @@ let queued: ToPanel | null = null;
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
     if (!tab?.id || tab.windowId === undefined) return;
-    queued = info.menuItemId === "owl-selection" && info.selectionText
+    queued = info.menuItemId === "gluon-selection" && info.selectionText
         ? { type: "run", mode: "selection", text: info.selectionText }
         : { type: "run", mode: "attention" };
     // Opening needs the click's user gesture, so it happens right here.

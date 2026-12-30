@@ -1,4 +1,4 @@
-// Developer API keys (sk-owl-…) for the SDK, after the marketplace was removed.
+// Developer API keys (sk-gluon-…) for the SDK, after the marketplace was removed.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { ApiKeyService, KEY_PREFIX } from "../../src/core/api_keys/api_key_service";

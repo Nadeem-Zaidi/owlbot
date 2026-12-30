@@ -207,7 +207,7 @@ export class ImproveService {
                 new_instructions: proposal.instructions, rationale: proposal.rationale, before, after,
             });
             if (better) {
-                await Promise.resolve(this.deps.notify?.(userId, `💡 Your agent **${agent.name}** has an improvement ready: it passes ${after.passed}/${after.total} tests (was ${before.passed}/${before.total}). Review it in Owl Bot → Agents → ${agent.name} → Improve.`)).catch(() => {});
+                await Promise.resolve(this.deps.notify?.(userId, `💡 Your agent **${agent.name}** has an improvement ready: it passes ${after.passed}/${after.total} tests (was ${before.passed}/${before.total}). Review it in Gluon → Agents → ${agent.name} → Improve.`)).catch(() => {});
             }
         } catch (err) {
             await this.deps.repo.finishImprovement(row.id, { status: "failed", error: clip(String((err as Error)?.message ?? err), 500) }).catch(() => {});

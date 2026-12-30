@@ -19,8 +19,8 @@ export class PendingAnswers<T> {
 
     // `name`: what Redis keys and the relay channel are called after.
     constructor(name: string, private ends: { expired: T; cancelled: T }) {
-        this.channel = `owlbot:${name}-results`;
-        this.prefix = `owlbot:${name}:`;
+        this.channel = `gluon:${name}-results`;
+        this.prefix = `gluon:${name}:`;
     }
 
     // A new request id and the answer to wait for. Never rejects: no answer

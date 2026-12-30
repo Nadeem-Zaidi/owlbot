@@ -14,7 +14,7 @@ import { configuredHistoryTokens, loopBudget } from "../core/context/budget";
 import { estimateTokens as estimateRequestTokens } from "./token_estimate";
 import { TokenCounts } from "../repository/usage_repository";
 import { assertPublicUrl, publicFetch } from "../service/agents/url_guard";
-import { needsTitle } from "./title_policy";
+import { DEFAULT_TITLE, TITLE_MAX_TOKENS, TITLE_PROMPT, cleanTitle, finalTitle, needsTitle, titleTranscript, userTextOf } from "./title_policy";
 
 // Any service that speaks OpenAI's Chat Completions API: OpenRouter, Groq,
 // DeepSeek, Mistral, Together, Fireworks, a local Ollama / LM Studio, …
@@ -32,7 +32,6 @@ type ChatMessage =
 // (Gemini 3 puts its "thought signature" there; the next request fails without it).
 type WireToolCall = { id: string; type: "function"; function: { name: string; arguments: string }; extra_content?: unknown };
 
-const TITLE_PROMPT = "Write a short, specific title (4–8 words, Title Case, max 60 characters) for this conversation. Return only the title, no quotes.";
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 
 export class ProviderHttpError extends Error {
@@ -68,7 +67,7 @@ export class OpenAICompatibleProvider implements ILLM {
     }
 
     async summarizeChat(transcript: string): Promise<string> {
-        return (await this.generateTitle(transcript)).title;
+        return cleanTitle((await this.generateTitle(transcript)).raw) ?? DEFAULT_TITLE;
     }
 
     private headers(): Record<string, string> {
@@ -76,7 +75,7 @@ export class OpenAICompatibleProvider implements ILLM {
             "Content-Type": "application/json",
             ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
             // OpenRouter uses these to attribute traffic; other services ignore them.
-            "X-Title": "Owl Bot",
+            "X-Title": "Gluon",
             ...(process.env.WEB_APP_URL ? { "HTTP-Referer": process.env.WEB_APP_URL } : {}),
         };
     }
@@ -371,11 +370,12 @@ export class OpenAICompatibleProvider implements ILLM {
                 });
                 if (isFirstExchange && !titleDone) {
                     titleDone = true;
-                    const first = textParts(messages[0]?.content).join("\n");
-                    const t = await this.generateTitle(`User: ${first}\n\nAssistant: ${turn.text}`, activeModel);
+                    const first = userTextOf(messages);
+                    const t = await this.generateTitle(titleTranscript(first, turn.text), activeModel);
                     if (t.usage) yield usageIncrement(t.usage, activeModel, "title");
-                    await this.messageService.updateTitle(sessionId, userId, t.title);
-                    yield { type: "session_title", content: t.title };
+                    const title = finalTitle(t.raw, first);
+                    await this.messageService.updateTitle(sessionId, userId, title);
+                    yield { type: "session_title", content: title };
                 }
             }
 
@@ -453,20 +453,26 @@ export class OpenAICompatibleProvider implements ILLM {
         return { text: String(json.choices?.[0]?.message?.content ?? ""), usage: json.usage ? toCounts(json.usage) : undefined, model: json.model ?? model };
     }
 
-    private async generateTitle(transcript: string, model = this.config.model): Promise<{ title: string; usage?: TokenCounts }> {
+    // The model's raw answer (cleaned up by the caller), or null on failure.
+    private async generateTitle(transcript: string, model = this.config.model): Promise<{ raw: string | null; usage?: TokenCounts }> {
         try {
             const res = await publicFetch(`${this.baseUrl}/chat/completions`, {
                 method: "POST",
                 headers: this.headers(),
-                body: JSON.stringify({ model, max_tokens: 40, messages: [{ role: "system", content: TITLE_PROMPT }, { role: "user", content: transcript.slice(0, 4000) }] }),
+                body: JSON.stringify({ model, max_tokens: TITLE_MAX_TOKENS, messages: [{ role: "system", content: TITLE_PROMPT }, { role: "user", content: transcript }] }),
                 signal: AbortSignal.timeout(30_000),
             });
-            if (!res.ok) return { title: "New Conversation" };
+            if (!res.ok) {
+                console.warn(`[title] ${this.providerName} title request failed (${res.status})`);
+                return { raw: null };
+            }
             const json: any = await res.json();
-            const title = String(json.choices?.[0]?.message?.content ?? "").replace(/^["'\s]+|["'\s]+$/g, "").slice(0, 80);
-            return { title: title || "New Conversation", usage: json.usage ? toCounts(json.usage) : undefined };
-        } catch {
-            return { title: "New Conversation" };
+            const choice = json.choices?.[0];
+            if (!choice?.message?.content && choice?.finish_reason === "length") console.warn(`[title] ${this.providerName}/${model} used its whole limit thinking; no title`);
+            return { raw: choice?.message?.content ?? null, usage: json.usage ? toCounts(json.usage) : undefined };
+        } catch (err) {
+            console.warn(`[title] ${this.providerName} title request failed: ${err instanceof Error ? err.message : err}`);
+            return { raw: null };
         }
     }
 

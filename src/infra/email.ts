@@ -10,7 +10,7 @@ import { IDatabaseAdapter } from "../database/idatabaseadapter";
 //   SMTP_SECURE=false          (optional; defaults to true only for 465)
 //   SMTP_USER=you@gmail.com
 //   SMTP_PASS=app-password
-//   EMAIL_FROM="Owl Bot <you@gmail.com>"   (optional; defaults to SMTP_USER)
+//   EMAIL_FROM="Gluon <you@gmail.com>"   (optional; defaults to SMTP_USER)
 //   EMAIL_DAILY_LIMIT=100      (recipients per user per 24 h)
 
 export const MAX_RECIPIENTS = 5;

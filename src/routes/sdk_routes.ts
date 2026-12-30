@@ -9,8 +9,8 @@ import { ClientToolBroker, ClientToolError, parseClientTools } from "../core/cli
 import { CALLER_LIMIT_RANGES, type RunLimits } from "../llms/tool_loop_guard";
 import { createApiHistoryRouter } from "./api_history_routes";
 
-// /api/sdk — what the Owl Bot SDK (sdk/typescript) calls, with the same
-// sk-owl-… keys as the developer API. Everything runs as the key's owner,
+// /api/sdk — what the Gluon SDK (sdk/typescript) calls, with the same
+// sk-gluon-… keys as the developer API. Everything runs as the key's owner,
 // exactly like their chats in the app: their App / My key choice picks the
 // model and pays for it, plan limits apply, and agents run as they do in chat.
 //   GET  /api/sdk/models               the models the owner can use, and their default
@@ -44,7 +44,7 @@ export type SdkDeps = {
     // Conversation history, and tagging new conversations with the key that started them.
     history?: ApiHistory;
     tagSession?(sessionId: string, keyId: string): Promise<void>;
-    // Tools the caller runs on its own machine (owlbot-code's files and commands).
+    // Tools the caller runs on its own machine (gluon-code's files and commands).
     clientTools?: ClientToolBroker;
     // Word documents built with the user's document style (the Python service)…
     documents?: { buildWord(userId: string, args: unknown): Promise<{ buffer: Buffer; filename: string; mime: string }> };
@@ -179,6 +179,8 @@ async function* sdkEvents(stream: AsyncIterable<LLMMessage>, out: Out): AsyncGen
             out.usage = c.usage ?? null;
             if (c.usage?.model) out.model = String(c.usage.model);
         } else if (c.type === "error") {
+            // Out of credit or no plan: kept apart, so a client can point to Plan & credit.
+            if (c.code === "quota_exceeded") throw new SdkError(String(c.message ?? "You're out of credit."), 402, "quota_exceeded");
             throw new SdkError(String(c.message ?? "Something went wrong."), 502, "run_failed");
         } else if (c.type === "cancelled") {
             throw new SdkError("The run was stopped.", 499, "cancelled");
@@ -190,7 +192,7 @@ async function authenticate(deps: SdkDeps, req: Authed): Promise<void> {
     const header = String(req.headers.authorization ?? "");
     const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
     const key = token ? await deps.authenticate(token).catch(() => null) : null;
-    if (!key) throw new SdkError("Invalid or missing API key. Create one under Developer API in Owl Bot and pass it as apiKey.", 401, "invalid_api_key");
+    if (!key) throw new SdkError("Invalid or missing API key. Create one under Developer API in Gluon and pass it as apiKey.", 401, "invalid_api_key");
     if (key.disabled) throw new SdkError("This API key is turned off.", 403, "key_disabled");
     req.ownerId = key.user_id;
     req.keyId = key.id;
@@ -238,7 +240,7 @@ export function createSdkRouter(deps: SdkDeps): Router {
         if (!specs.length) return [];
         if (!deps.clientTools) throw new SdkError("This server doesn't run caller tools.", 400, "invalid_tools");
         if (req.body?.stream !== true) throw new SdkError("Tools need a stream (stream: true): their calls arrive as tool_request events.", 400, "invalid_tools");
-        if (providerAgent) throw new SdkError("Provider agents can't use your own tools yet: their tools run at the provider. Use one of your Owl Bot agents or a model.", 400, "invalid_tools");
+        if (providerAgent) throw new SdkError("Provider agents can't use your own tools yet: their tools run at the provider. Use one of your Gluon agents or a model.", 400, "invalid_tools");
         return deps.clientTools.toolsFor(req.ownerId!, specs);
     };
 
@@ -254,7 +256,7 @@ export function createSdkRouter(deps: SdkDeps): Router {
             if (!link) throw new SdkError("Conversation not found.", 404, "conversation_not_found");
             const belongsTo = link.native_agent_id ?? link.agent_id ?? null;
             if (belongsTo !== (target.nativeAgentId ?? target.agentId ?? null)) {
-                throw new SdkError(belongsTo ? "That conversation belongs to another agent." : "That conversation isn't an agent's — continue it with owl.call.", 400, "conversation_mismatch");
+                throw new SdkError(belongsTo ? "That conversation belongs to another agent." : "That conversation isn't an agent's — continue it with gluon.call.", 400, "conversation_mismatch");
             }
         } else {
             const first = (input.content as any[]).find((p) => p?.type === "text")?.text ?? "API chat";
@@ -345,7 +347,7 @@ export function createSdkRouter(deps: SdkDeps): Router {
     }));
 
     // A Word document from Markdown, saved to the user's cloud storage
-    // (Storage page, folder "Owl Bot" by default) and indexed for search.
+    // (Storage page, folder "Gluon" by default) and indexed for search.
     r.post("/documents/word", h(async (req, res) => {
         if (!deps.documents || !deps.cloudFiles) throw new SdkError("Documents aren't available on this server.", 404, "not_found");
         const b = req.body ?? {};

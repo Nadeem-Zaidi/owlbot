@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package owlbot;
+package gluon;
 
 service FileConverter{
     rpc ConvertFile(FileRequest) returns (FileResponse);
@@ -20,7 +20,7 @@ message FileResponse{
 }
 
 
-// Runs owner-written Python functions for Owl Bot agents. Each call executes
+// Runs owner-written Python functions for Gluon agents. Each call executes
 // in its own short-lived Python process with a timeout.
 service CodeRunner{
     rpc RunPython(RunPythonRequest) returns (RunPythonResponse);

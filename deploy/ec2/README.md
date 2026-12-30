@@ -1,4 +1,4 @@
-# Deploy Owl Bot on one AWS EC2 t3.small
+# Deploy Gluon on one AWS EC2 t3.small
 
 All three apps run on one server with Docker Compose:
 
@@ -15,9 +15,9 @@ and peaks.
 Server folder layout:
 
 ```
-~/apps/owlbot            github.com/Nadeem-Zaidi/owlbot       (this repo)
-~/apps/owlbot_frontend   github.com/Nadeem-Zaidi/strix
-~/apps/owlbot_python     github.com/Nadeem-Zaidi/owlbot_grpc
+~/apps/gluon            github.com/Nadeem-Zaidi/gluon       (this repo)
+~/apps/gluon_frontend   github.com/Nadeem-Zaidi/strix
+~/apps/gluon_python     github.com/Nadeem-Zaidi/gluon_grpc
 ```
 
 ---
@@ -33,7 +33,7 @@ Server folder layout:
 
 EC2 console → **Launch instance**:
 
-- **Name**: `owlbot`
+- **Name**: `gluon`
 - **Image**: Ubuntu Server 24.04 LTS (x86_64)
 - **Instance type**: `t3.small`
 - **Key pair**: create one and download the `.pem`
@@ -58,10 +58,10 @@ EC2 console → **Launch instance**:
    }
    ```
 
-   Name it `owlbot-s3`.
-2. IAM → **Roles** → Create role → trusted entity **EC2** → attach `owlbot-s3` →
-   name it `owlbot-ec2`.
-3. EC2 → your instance → **Actions → Security → Modify IAM role** → `owlbot-ec2`.
+   Name it `gluon-s3`.
+2. IAM → **Roles** → Create role → trusted entity **EC2** → attach `gluon-s3` →
+   name it `gluon-ec2`.
+3. EC2 → your instance → **Actions → Security → Modify IAM role** → `gluon-ec2`.
 
 Leave `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` empty in `.env`. The app
 then uses this role automatically.
@@ -69,7 +69,7 @@ then uses this role automatically.
 ## 3. Fixed IP and a domain
 
 1. EC2 → **Elastic IPs** → Allocate → **Associate** it with the instance. Note the IP.
-2. Point a domain at it: add an **A record** for `owlbot.yourdomain.com` → the
+2. Point a domain at it: add an **A record** for `gluon.yourdomain.com` → the
    Elastic IP.
    - No domain yet? Use `<ip-with-dashes>.sslip.io`, e.g. `13-233-10-20.sslip.io`.
      It resolves to your IP and works with HTTPS.
@@ -77,22 +77,22 @@ then uses this role automatically.
 ## 4. Prepare the server
 
 ```bash
-ssh -i owlbot.pem ubuntu@<elastic-ip>
-curl -fsSLO https://raw.githubusercontent.com/Nadeem-Zaidi/owlbot/main/deploy/ec2/setup.sh
+ssh -i gluon.pem ubuntu@<elastic-ip>
+curl -fsSLO https://raw.githubusercontent.com/Nadeem-Zaidi/gluon/main/deploy/ec2/setup.sh
 bash setup.sh
 exit            # log back in so docker works without sudo
 ```
 
 If the repo is private, copy `setup.sh` over instead:
-`scp -i owlbot.pem deploy/ec2/setup.sh ubuntu@<ip>:`
+`scp -i gluon.pem deploy/ec2/setup.sh ubuntu@<ip>:`
 
 ## 5. Get the code
 
 ```bash
 cd ~/apps
-git clone https://github.com/Nadeem-Zaidi/owlbot.git owlbot
-git clone https://github.com/Nadeem-Zaidi/strix.git owlbot_frontend
-git clone https://github.com/Nadeem-Zaidi/owlbot_grpc.git owlbot_python
+git clone https://github.com/Nadeem-Zaidi/gluon.git gluon
+git clone https://github.com/Nadeem-Zaidi/strix.git gluon_frontend
+git clone https://github.com/Nadeem-Zaidi/gluon_grpc.git gluon_python
 ```
 
 **Private repos**: create an SSH key on the server and add it to your GitHub
@@ -109,7 +109,7 @@ Then clone with the `git@github.com:Nadeem-Zaidi/<repo>.git` URLs instead.
 ## 6. Configure
 
 ```bash
-cd ~/apps/owlbot/deploy/ec2
+cd ~/apps/gluon/deploy/ec2
 cp .env.example .env
 chmod 600 .env
 nano .env
@@ -122,7 +122,7 @@ Fill in:
 - `AGENT_SECRETS_KEY`: generate with `openssl rand -hex 32`. **Save a copy
   somewhere safe.** If it's lost, secrets saved on agents can't be decrypted.
 - `FIREBASE_SERVICE_ACCOUNT_BASE64`: generate on your PC. In Git Bash, from the
-  owlbot folder:
+  gluon folder:
 
   ```bash
   base64 -w0 src/authentication/serviceAccountKey.json
@@ -134,7 +134,7 @@ Fill in:
 ## 7. Deploy
 
 ```bash
-cd ~/apps/owlbot/deploy/ec2
+cd ~/apps/gluon/deploy/ec2
 bash deploy.sh
 ```
 
@@ -151,10 +151,10 @@ first visit.
 - **Backups**: run `crontab -e` and add:
 
   ```
-  0 3 * * * /home/ubuntu/apps/owlbot/deploy/ec2/backup.sh >> /home/ubuntu/owlbot-backup.log 2>&1
+  0 3 * * * /home/ubuntu/apps/gluon/deploy/ec2/backup.sh >> /home/ubuntu/gluon-backup.log 2>&1
   ```
 
-  Optionally add `BACKUP_S3_URI=s3://<bucket>/owlbot-backups/` to `.env`, and
+  Optionally add `BACKUP_S3_URI=s3://<bucket>/gluon-backups/` to `.env`, and
   `s3:PutObject` on that prefix to the role.
 
 ## Move your existing data (optional)
@@ -162,24 +162,45 @@ first visit.
 Files are already in S3. Only the database needs moving. On your PC:
 
 ```bash
-pg_dump -h localhost -U postgres -d testerp --no-owner | gzip > owlbot.sql.gz
-scp -i owlbot.pem owlbot.sql.gz ubuntu@<ip>:~/apps/owlbot/deploy/ec2/backups/
+pg_dump -h localhost -U postgres -d testerp --no-owner | gzip > gluon.sql.gz
+scp -i gluon.pem gluon.sql.gz ubuntu@<ip>:~/apps/gluon/deploy/ec2/backups/
 ```
 
 On the server, after step 7. This replaces the empty tables created by the first
 start:
 
 ```bash
-cd ~/apps/owlbot/deploy/ec2
+cd ~/apps/gluon/deploy/ec2
 docker compose stop api
-docker compose exec -T postgres psql -U owlbot -d owlbot -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
-gunzip -c backups/owlbot.sql.gz | docker compose exec -T postgres psql -U owlbot -d owlbot
+docker compose exec -T postgres psql -U gluon -d gluon -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+gunzip -c backups/gluon.sql.gz | docker compose exec -T postgres psql -U gluon -d gluon
 docker compose start api
 ```
 
+## Moving data to a new project name
+
+Docker names volumes after the compose project (`name:` in docker-compose.yml),
+so a renamed project starts with new, empty volumes. `deploy.sh` stops when it
+sees this. To carry the data over (OLD is the previous project name, as shown by
+`docker volume ls`):
+
+```bash
+docker compose down                     # if anything is running
+for v in pgdata redis_data; do
+  docker volume create gluon_$v
+  docker run --rm -v OLD_$v:/from -v gluon_$v:/to alpine sh -c 'cp -a /from/. /to/'
+done
+./deploy.sh
+```
+
+Check the app, then remove the old volumes with `docker volume rm OLD_pgdata OLD_redis_data`.
+The database name and user come from `.env` and live inside the data, so keep
+the old `POSTGRES_DATABASE` / `POSTGRES_USERNAME` values there unless you also
+rename them in Postgres.
+
 ## Everyday commands
 
-All commands run from `~/apps/owlbot/deploy/ec2`.
+All commands run from `~/apps/gluon/deploy/ec2`.
 
 | Task | Command |
 |---|---|
@@ -188,7 +209,7 @@ All commands run from `~/apps/owlbot/deploy/ec2`.
 | Status | `docker compose ps` |
 | Logs | `docker compose logs -f api` (or `web`, `converter`, `postgres`) |
 | Restart one service | `docker compose restart api` |
-| Database shell | `docker compose exec postgres psql -U owlbot -d owlbot` |
+| Database shell | `docker compose exec postgres psql -U gluon -d gluon` |
 | Memory and disk | `docker stats --no-stream`, `df -h` |
 
 ## Troubleshooting

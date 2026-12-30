@@ -12,7 +12,7 @@ export type LiveEvent =
 
 type Listener = (userId: string, event: LiveEvent) => void;
 
-const CHANNEL = "owl:events";
+const CHANNEL = "gluon:events";
 
 // Delivers events to every process: listeners in this one directly, other
 // processes/servers through Redis pub/sub (when REDIS_URL is set). Each

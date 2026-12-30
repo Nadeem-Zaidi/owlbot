@@ -21,8 +21,8 @@ import { redis, redisSubscriber } from "../../infra/redis";
 // With several processes/servers, the answer may arrive at a different one
 // than the process streaming the chat: pending approvals are kept in Redis and
 // answers are relayed over this channel.
-const APPROVAL_CHANNEL = "owlbot:approval-answers";
-const approvalKey = (id: string) => `owlbot:approval:${id}`;
+const APPROVAL_CHANNEL = "gluon:approval-answers";
+const approvalKey = (id: string) => `gluon:approval:${id}`;
 
 type Deps = {
     repo: NativeAgentRepository;
@@ -372,7 +372,7 @@ export class NativeAgentService {
     }
 
     // ── agents made in the provider's console ──
-    // Linked, not copied: Owl Bot never changes or deletes them there. On the
+    // Linked, not copied: Gluon never changes or deletes them there. On the
     // server's provider account it's owner only, because any id there would
     // otherwise let a user borrow another account's agent. On a user's own
     // key the provider only shows agents in their own account.
@@ -394,7 +394,7 @@ export class NativeAgentService {
         if (provider !== (await this.activeProvider(userId))) throw new AgentError(`Switch to ${backend.label} to link ${backend.label} agents`);
         const remoteId = str(body?.remote_agent_id, 128, "Agent ID", true);
         if (!REMOTE_ID_RE.test(remoteId)) throw new AgentError("That doesn't look like an agent ID");
-        if (await this.deps.repo.findByRemote(provider, remoteId, keyId ? userId : undefined)) throw new AgentError("That agent is already linked in Owl Bot", 409);
+        if (await this.deps.repo.findByRemote(provider, remoteId, keyId ? userId : undefined)) throw new AgentError("That agent is already linked in Gluon", 409);
 
         const remote = await this.readRemote(backend, remoteId);
         const input: NativeAgentInput = {
@@ -429,13 +429,13 @@ export class NativeAgentService {
             if (Number(err?.status) === 404) throw new AgentError(`No ${backend.label} agent with that ID in this account`, 404);
             throw err;
         }
-        // Agents Owl Bot created for its users can't be linked again by id.
-        if (remote.metadata?.app === "owlbot") throw new AgentError("That agent was created by Owl Bot for a user, so it can't be linked", 403);
+        // Agents Gluon created for its users can't be linked again by id.
+        if (remote.metadata?.app === "gluon") throw new AgentError("That agent was created by Gluon for a user, so it can't be linked", 403);
         if (remote.archived) throw new AgentError("That agent is archived in the provider's console");
         return remote;
     }
 
-    // Only what lives in Owl Bot can change: the icon, and for ChatGPT agents
+    // Only what lives in Gluon can change: the icon, and for ChatGPT agents
     // the per-session sandbox. Name, instructions and tools are edited in the
     // provider's console, then pulled in with refresh.
     private async updateImported(userId: string, agent: NativeAgentRow, body: any) {

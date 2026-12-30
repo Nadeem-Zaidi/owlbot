@@ -11,7 +11,7 @@ const h = (fn: Handler) => (req: Request, res: Response, _next: NextFunction) =>
     });
 };
 
-const safeFile = (name: string) => `${name.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").slice(0, 60) || "export"}.owlbot.json`;
+const safeFile = (name: string) => `${name.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").slice(0, 60) || "export"}.gluon.json`;
 
 // /api/portable — export agents / Agent Studio projects as JSON, and import
 // them (behind Firebase auth). Files never contain secrets.

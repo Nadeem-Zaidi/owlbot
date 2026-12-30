@@ -4,19 +4,19 @@
 import type { Block, HighlightRequest, HighlightResult, PageText, ToContent } from "./protocol";
 
 declare global {
-    interface Window { __owlbot?: boolean }
+    interface Window { __gluon?: boolean }
 }
 
 const MAX_CHARS = 40_000;
 const BLOCK_SELECTOR = "h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,dt,dd,figcaption,summary,caption,label";
 const SKIP = "script,style,noscript,template,svg,canvas,nav,footer,aside,form,button,select,textarea,input,[aria-hidden='true'],[hidden],.cookie,#cookie-banner";
 
-if (!window.__owlbot) {
-    window.__owlbot = true;
+if (!window.__gluon) {
+    window.__gluon = true;
 
     let blocks: Element[] = [];
     const ranges = new Map<string, { range: Range; category: number }>();
-    const STYLE_ID = "owlbot-highlight-style";
+    const STYLE_ID = "gluon-highlight-style";
 
     // ── reading ─────────────────────────────────────────────────────
     const visible = (el: Element) => {
@@ -143,16 +143,16 @@ if (!window.__owlbot) {
             (document.head ?? document.documentElement).appendChild(style);
         }
         style.textContent = [
-            ...colors.map((c, i) => `::highlight(owl-${i}) { background-color: ${c}; color: inherit; }`),
-            `::highlight(owl-flash) { background-color: rgba(99, 102, 241, .55); color: inherit; }`,
+            ...colors.map((c, i) => `::highlight(gluon-${i}) { background-color: ${c}; color: inherit; }`),
+            `::highlight(gluon-flash) { background-color: rgba(99, 102, 241, .55); color: inherit; }`,
         ].join("\n");
     }
 
     function redraw() {
         const byCat = new Map<number, Range[]>();
         for (const { range, category } of ranges.values()) byCat.set(category, [...(byCat.get(category) ?? []), range]);
-        for (const key of [...CSS.highlights.keys()]) if (String(key).startsWith("owl-") && key !== "owl-flash") CSS.highlights.delete(key);
-        for (const [cat, list] of byCat) CSS.highlights.set(`owl-${cat}`, new Highlight(...list));
+        for (const key of [...CSS.highlights.keys()]) if (String(key).startsWith("gluon-") && key !== "gluon-flash") CSS.highlights.delete(key);
+        for (const [cat, list] of byCat) CSS.highlights.set(`gluon-${cat}`, new Highlight(...list));
     }
 
     function highlight(req: HighlightRequest): HighlightResult {
@@ -178,15 +178,15 @@ if (!window.__owlbot) {
         if (!r) return false;
         const box = r.range.getBoundingClientRect();
         window.scrollBy({ top: box.top - window.innerHeight / 3, behavior: "smooth" });
-        CSS.highlights.set("owl-flash", new Highlight(r.range));
+        CSS.highlights.set("gluon-flash", new Highlight(r.range));
         clearTimeout(flashTimer);
-        flashTimer = window.setTimeout(() => CSS.highlights.delete("owl-flash"), 1600);
+        flashTimer = window.setTimeout(() => CSS.highlights.delete("gluon-flash"), 1600);
         return true;
     }
 
     function clear() {
         ranges.clear();
-        for (const key of [...CSS.highlights.keys()]) if (String(key).startsWith("owl-")) CSS.highlights.delete(key);
+        for (const key of [...CSS.highlights.keys()]) if (String(key).startsWith("gluon-")) CSS.highlights.delete(key);
     }
 
     chrome.runtime.onMessage.addListener((m: ToContent, _sender, reply) => {

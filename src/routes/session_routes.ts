@@ -334,11 +334,11 @@ export class ChatMessages extends BaseRouter<MessageService> {
 
 }
 
-// "X-Owl-Desktop: shell; platform=win32" — sent by the Owl Bot desktop app
+// "X-Gluon-Desktop: shell; platform=win32" — sent by the Gluon desktop app
 // when the user has allowed local commands. Faking it in a browser only
 // makes the tool appear; nothing runs without the app's approval dialog.
 function desktopAccess(req: express.Request): { localCommands?: { email: string | null; platform: string } } {
-    const raw = String(req.headers["x-owl-desktop"] ?? "");
+    const raw = String(req.headers["x-gluon-desktop"] ?? "");
     if (!/(^|;)\s*shell\s*(;|$)/i.test(raw)) return {};
     const platform = /platform=(win32|darwin|linux)/i.exec(raw)?.[1]?.toLowerCase() ?? "unknown";
     return { localCommands: { email: req.user?.email ?? null, platform } };

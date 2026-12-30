@@ -24,6 +24,21 @@ export interface OrderRow {
     created_at: Date;
 }
 
+// The $2/month plan: a Razorpay subscription (table billing_subscriptions).
+export interface SubscriptionRow {
+    id: string;
+    user_id: string;
+    status: string;
+    current_start: Date | null;
+    current_end: Date | null;
+    cancel_at_cycle_end: boolean;
+    created_at: Date;
+}
+
+// Statuses that keep the plan on. Razorpay keeps "pending" while it retries a
+// failed renewal, so the user isn't locked out during the retries.
+const ENTITLED = ["active", "authenticated", "pending"];
+
 // One model's usage in a period: cost_usd of rows with a stored cost, tokens of the rest.
 export type UsageForQuota = {
     model: string | null;
@@ -50,6 +65,57 @@ export class BillingRepository {
         return rows[0]?.email ?? null;
     }
 
+    // ── plan ──
+    // The subscription that currently gives the user the plan: entitled, or
+    // cancelled but still inside the month already paid for.
+    async currentPlan(userId: string): Promise<SubscriptionRow | null> {
+        const { rows } = await this.db.query<SubscriptionRow>(
+            `SELECT id, user_id, status, current_start, current_end, cancel_at_cycle_end, created_at FROM billing_subscriptions
+             WHERE user_id = $1 AND plan = 'platform'
+               AND (status = ANY($2) OR (status IN ('cancelled', 'completed') AND current_end > now()))
+             ORDER BY created_at DESC LIMIT 1`, [userId, ENTITLED]);
+        return rows[0] ?? null;
+    }
+
+    async getPlanSubscription(id: string): Promise<SubscriptionRow | null> {
+        const { rows } = await this.db.query<SubscriptionRow>(
+            `SELECT id, user_id, status, current_start, current_end, cancel_at_cycle_end, created_at FROM billing_subscriptions
+             WHERE id = $1 AND plan = 'platform'`, [id]);
+        return rows[0] ?? null;
+    }
+
+    async insertPlanSubscription(s: { id: string; user_id: string; razorpay_plan_id: string; status: string }): Promise<void> {
+        await this.db.query(
+            `INSERT INTO billing_subscriptions (id, user_id, plan, period, razorpay_plan_id, status) VALUES ($1, $2, 'platform', 'monthly', $3, $4)
+             ON CONFLICT (id) DO NOTHING`, [s.id, s.user_id, s.razorpay_plan_id, s.status]);
+    }
+
+    async updatePlanSubscription(id: string, patch: { status?: string; current_start?: Date | null; current_end?: Date | null; cancel_at_cycle_end?: boolean }): Promise<void> {
+        await this.db.query(
+            `UPDATE billing_subscriptions SET
+                status = COALESCE($2, status),
+                current_start = COALESCE($3, current_start),
+                current_end = COALESCE($4, current_end),
+                cancel_at_cycle_end = COALESCE($5, cancel_at_cycle_end),
+                updated_at = now()
+             WHERE id = $1`,
+            [id, patch.status ?? null, patch.current_start ?? null, patch.current_end ?? null, patch.cancel_at_cycle_end ?? null]);
+    }
+
+    // Checkouts started but never paid stop counting after an hour.
+    async expireUnpaidPlans(userId: string): Promise<void> {
+        await this.db.query(
+            `UPDATE billing_subscriptions SET status = 'abandoned', updated_at = now()
+             WHERE user_id = $1 AND status = 'created' AND created_at < now() - interval '1 hour'`, [userId]);
+    }
+
+    async lastPlanPayment(userId: string): Promise<{ amount: number; currency: string; created_at: Date } | null> {
+        const { rows } = await this.db.query<{ amount: number; currency: string; created_at: Date }>(
+            `SELECT amount, currency, created_at FROM billing_payments
+             WHERE user_id = $1 AND plan = 'platform' AND status = 'captured' ORDER BY created_at DESC LIMIT 1`, [userId]);
+        return rows[0] ?? null;
+    }
+
     // ── wallet ──
     // Creates the wallet on first use; true when it was created just now.
     async openWallet(userId: string): Promise<{ startedAt: Date; created: boolean }> {
@@ -60,7 +126,7 @@ export class BillingRepository {
         return { startedAt: new Date(rows[0].started_at), created: false };
     }
 
-    // Sum of the ledger, and whether the user ever paid (the fee starts with the first top-up).
+    // Sum of the ledger, and whether the user ever topped up.
     async ledgerTotals(userId: string): Promise<{ credit_usd: number; paid: boolean }> {
         const { rows } = await this.db.query<{ credit_usd: number; paid: boolean }>(
             `SELECT COALESCE(SUM(amount_usd), 0)::float AS credit_usd, COALESCE(bool_or(kind = 'topup'), false) AS paid
@@ -109,12 +175,13 @@ export class BillingRepository {
             [id, status, paymentId]);
     }
 
-    async recordPayment(p: { payment_id: string; user_id: string; amount: number; currency: string; status: string; note?: string | null }): Promise<void> {
+    // kind: "credit" (a top-up) or "platform" (a plan payment).
+    async recordPayment(p: { payment_id: string; user_id: string; amount: number; currency: string; status: string; kind: "credit" | "platform"; subscription_id?: string | null }): Promise<void> {
         await this.db.query(
-            `INSERT INTO billing_payments (payment_id, user_id, plan, amount, currency, status)
-             VALUES ($1,$2,$3,$4,$5,$6)
+            `INSERT INTO billing_payments (payment_id, user_id, subscription_id, plan, amount, currency, status)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
              ON CONFLICT (payment_id) DO UPDATE SET status = EXCLUDED.status`,
-            [p.payment_id, p.user_id, p.note ?? "credit", p.amount, p.currency, p.status]);
+            [p.payment_id, p.user_id, p.subscription_id ?? null, p.kind, p.amount, p.currency, p.status]);
     }
 
     // ── webhooks ──

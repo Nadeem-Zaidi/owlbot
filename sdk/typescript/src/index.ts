@@ -1,22 +1,22 @@
-// Owl Bot SDK: call your Owl Bot models and agents from any JavaScript or
+// Gluon SDK: call your Gluon models and agents from any JavaScript or
 // TypeScript code (Node 18+, Deno, Bun, browsers, edge functions).
 //
-//   import owl from "owlbot-sdk";
-//   const r = await owl.call({ apiKey: "sk-owl-…", model: "claude-opus-5-5", input: "Hello" });
+//   import gluon from "gluon-sdk";
+//   const r = await gluon.call({ apiKey: "sk-gluon-…", model: "claude-opus-5-5", input: "Hello" });
 //   console.log(r.text);
 //
 // Or keep the settings in a client:
-//   const client = new Owl({ apiKey: "sk-owl-…", baseUrl: "https://your-owlbot-server" });
+//   const client = new Gluon({ apiKey: "sk-gluon-…", baseUrl: "https://your-gluon-server" });
 //   await client.agents.run({ agent: "agent-id", input: "Find 5 budget laptops" });
 //
 // Calls run as the key's owner, like their chats in the app: their App / My
 // key choice decides which models are available and who pays.
 
 export type ClientOptions = {
-    // An sk-owl-… key (Owl Bot → Developer API). Default: OWLBOT_API_KEY.
+    // An sk-gluon-… key (Gluon → Developer API). Default: GLUON_API_KEY.
     apiKey?: string;
-    // Your Owl Bot server, e.g. "https://owlbot.example.com". Default:
-    // OWLBOT_BASE_URL, else http://localhost:3000.
+    // Your Gluon server, e.g. "https://gluon.example.com". Default:
+    // GLUON_BASE_URL, else http://localhost:3000.
     baseUrl?: string;
     // Milliseconds before a request is given up (default 10 minutes; agents can take a while).
     timeout?: number;
@@ -71,7 +71,7 @@ export type CallOptions = PerCall & {
 };
 
 export type AgentRunOptions = PerCall & {
-    // The agent's id, from agents.list() or the agent's page in Owl Bot.
+    // The agent's id, from agents.list() or the agent's page in Gluon.
     agent: string;
     input: Input;
     conversationId?: string;
@@ -120,7 +120,7 @@ export type AgentInfo = {
     description: string;
     model: string | null;
     provider: string | null;
-    // false: a provider agent whose provider is switched off in Owl Bot.
+    // false: a provider agent whose provider is switched off in Gluon.
     available: boolean;
 };
 
@@ -155,7 +155,7 @@ export type ConversationRecord = ConversationSummary & { messages: TranscriptMes
 export type ConversationPage = { conversations: ConversationSummary[]; next_cursor: string | null };
 export type ExportFormat = "json" | "jsonl" | "csv" | "md";
 
-// A file saved to your Owl Bot cloud storage (the Storage page).
+// A file saved to your Gluon cloud storage (the Storage page).
 export type StoredFile = { key: string; filename: string; folder: string; size: number; indexed: boolean };
 export type WordDocumentOptions = PerCall & {
     title: string;
@@ -164,14 +164,14 @@ export type WordDocumentOptions = PerCall & {
     subtitle?: string;
     // Default: from the title. ".docx" is added.
     filename?: string;
-    // Folder in your storage, e.g. "Owl Bot/Notes" (default "Owl Bot").
+    // Folder in your storage, e.g. "Gluon/Notes" (default "Gluon").
     folder?: string;
 };
 
-export class OwlError extends Error {
+export class GluonError extends Error {
     constructor(message: string, public status: number, public code: string) {
         super(message);
-        this.name = "OwlError";
+        this.name = "GluonError";
     }
 }
 
@@ -183,11 +183,11 @@ const env = (name: string): string | undefined => {
 type Wire = { conversation_id: string; output_text: string; model: string; files: GeneratedFile[]; usage: Usage | null };
 const toResult = (w: Wire): Result => ({ text: w.output_text, conversationId: w.conversation_id, model: w.model, files: w.files ?? [], usage: w.usage ?? null });
 const inputOf = (o: { input?: Input }) => {
-    if (o.input === undefined || o.input === null || (typeof o.input === "string" && !o.input.trim())) throw new OwlError("Pass `input`: the message to send.", 400, "bad_request");
+    if (o.input === undefined || o.input === null || (typeof o.input === "string" && !o.input.trim())) throw new GluonError("Pass `input`: the message to send.", 400, "bad_request");
     return o.input;
 };
 
-export class Owl {
+export class Gluon {
     readonly agents: Agents;
     readonly models: Models;
     readonly files: Files;
@@ -241,17 +241,17 @@ export class Owl {
         const local = tools && Object.keys(tools).length ? tools : null;
         const res = await this.send("POST", path, o, local ? { ...body, tools: toolSpecs(local) } : body, "text/event-stream");
         if (!res.ok) throw await errorOf(res);
-        if (!res.body) throw new OwlError("The server sent no stream.", 502, "no_stream");
+        if (!res.body) throw new GluonError("The server sent no stream.", 502, "no_stream");
         // Tool calls run while the stream goes on (parallel ones overlap).
         const running = new Set<Promise<void>>();
-        let failed: OwlError | null = null;
+        let failed: GluonError | null = null;
         for await (const { event, data } of sse(res.body)) {
             if (failed) throw failed;
             if (event === "tool_request" && local) {
                 const call = { id: String(data.id), name: String(data.name), arguments: (data.arguments ?? {}) as Record<string, unknown> };
                 yield { type: "tool_call", ...call };
                 const job: Promise<void> = this.runLocal(local, call, o)
-                    .catch((err) => { failed = err instanceof OwlError ? err : new OwlError(String(err?.message ?? err), 0, "tool_result_failed"); })
+                    .catch((err) => { failed = err instanceof GluonError ? err : new GluonError(String(err?.message ?? err), 0, "tool_result_failed"); })
                     .finally(() => { running.delete(job); });
                 running.add(job);
                 continue;
@@ -260,7 +260,7 @@ export class Owl {
             else if (event === "text") yield { type: "text", delta: data.delta };
             else if (event === "tool") yield { type: "tool", id: data.id, name: data.name, status: data.status };
             else if (event === "file") yield { type: "file", file: data };
-            else if (event === "error") throw new OwlError(data.message ?? "The run failed.", data.status ?? 502, data.code ?? "run_failed");
+            else if (event === "error") throw new GluonError(data.message ?? "The run failed.", data.status ?? 502, data.code ?? "run_failed");
             else if (event === "done") {
                 await Promise.all(running);
                 const result = toResult(data);
@@ -268,7 +268,7 @@ export class Owl {
                 return result;
             }
         }
-        throw new OwlError("The stream ended before the reply finished.", 502, "stream_ended");
+        throw new GluonError("The stream ended before the reply finished.", 502, "stream_ended");
     }
 
     // Runs one of the caller's tools and posts its result (or error) back.
@@ -288,9 +288,9 @@ export class Owl {
     }
 
     private async send(method: string, path: string, o: PerCall, body?: unknown, accept = "application/json"): Promise<Response> {
-        const apiKey = o.apiKey ?? this.options.apiKey ?? env("OWLBOT_API_KEY");
-        if (!apiKey) throw new OwlError("Pass apiKey (an sk-owl-… key from Owl Bot → Developer API), or set OWLBOT_API_KEY.", 401, "missing_api_key");
-        const base = (o.baseUrl ?? this.options.baseUrl ?? env("OWLBOT_BASE_URL") ?? "http://localhost:3000").replace(/\/+$/, "");
+        const apiKey = o.apiKey ?? this.options.apiKey ?? env("GLUON_API_KEY");
+        if (!apiKey) throw new GluonError("Pass apiKey (an sk-gluon-… key from Gluon → Developer API), or set GLUON_API_KEY.", 401, "missing_api_key");
+        const base = (o.baseUrl ?? this.options.baseUrl ?? env("GLUON_BASE_URL") ?? "http://localhost:3000").replace(/\/+$/, "");
         const timeout = o.timeout ?? this.options.timeout ?? 600_000;
         const signals = [AbortSignal.timeout(timeout), ...(o.signal ? [o.signal] : [])];
         const doFetch = this.options.fetch ?? fetch;
@@ -302,9 +302,9 @@ export class Owl {
                 signal: signals.length > 1 ? anySignal(signals) : signals[0],
             });
         } catch (err) {
-            if ((err as Error)?.name === "TimeoutError") throw new OwlError(`No answer within ${Math.round(timeout / 1000)} s.`, 408, "timeout");
-            if ((err as Error)?.name === "AbortError") throw new OwlError("The request was cancelled.", 499, "cancelled");
-            throw new OwlError(`Couldn't reach Owl Bot at ${base}: ${(err as Error)?.message ?? err}`, 0, "network_error");
+            if ((err as Error)?.name === "TimeoutError") throw new GluonError(`No answer within ${Math.round(timeout / 1000)} s.`, 408, "timeout");
+            if ((err as Error)?.name === "AbortError") throw new GluonError("The request was cancelled.", 499, "cancelled");
+            throw new GluonError(`Couldn't reach Gluon at ${base}: ${(err as Error)?.message ?? err}`, 0, "network_error");
         }
     }
 }
@@ -338,20 +338,20 @@ const chatBody = (o: CallOptions) => ({
 });
 
 class Agents {
-    constructor(private owl: Owl) {}
+    constructor(private gluon: Gluon) {}
 
     async list(o: PerCall = {}): Promise<AgentInfo[]> {
-        return (await this.owl.request<{ agents: AgentInfo[] }>("GET", "/agents", o)).agents;
+        return (await this.gluon.request<{ agents: AgentInfo[] }>("GET", "/agents", o)).agents;
     }
 
     // One message to an agent; resolves with its whole reply (and any files it made).
     async run(o: AgentRunOptions): Promise<Result> {
         if (o.tools && Object.keys(o.tools).length) return drain(this.stream(o));
-        return toResult(await this.owl.request<Wire>("POST", agentPath(o.agent), o, agentBody(o)));
+        return toResult(await this.gluon.request<Wire>("POST", agentPath(o.agent), o, agentBody(o)));
     }
 
     stream(o: AgentRunOptions): AsyncGenerator<StreamEvent, Result> {
-        return this.owl.events(agentPath(o.agent), o, { ...agentBody(o), stream: true }, o.tools);
+        return this.gluon.events(agentPath(o.agent), o, { ...agentBody(o), stream: true }, o.tools);
     }
 
     // A conversation with one agent that remembers its id between messages.
@@ -361,24 +361,24 @@ class Agents {
 }
 
 const agentPath = (agent: string) => {
-    if (!agent) throw new OwlError("Pass `agent`: the agent's id (see agents.list()).", 400, "bad_request");
+    if (!agent) throw new GluonError("Pass `agent`: the agent's id (see agents.list()).", 400, "bad_request");
     return `/agents/${encodeURIComponent(agent)}/run`;
 };
 const agentBody = (o: AgentRunOptions) => ({ input: inputOf(o), ...(o.conversationId ? { conversation_id: o.conversationId } : {}), ...limitsBody(o.limits) });
 
 class Models {
-    constructor(private owl: Owl) {}
+    constructor(private gluon: Gluon) {}
     // The models you can use (App and your own keys) and your default.
     list(o: PerCall = {}): Promise<ModelList> {
-        return this.owl.request<ModelList>("GET", "/models", o);
+        return this.gluon.request<ModelList>("GET", "/models", o);
     }
 }
 
 class Files {
-    constructor(private owl: Owl) {}
+    constructor(private gluon: Gluon) {}
     // A file from a result's `files` (Word, Excel, or anything an agent saved).
     async download(id: string, o: PerCall = {}): Promise<{ filename: string; mime: string; data: Uint8Array }> {
-        const res = await this.owl.raw(`/files/${encodeURIComponent(id)}`, o);
+        const res = await this.gluon.raw(`/files/${encodeURIComponent(id)}`, o);
         const disposition = res.headers.get("content-disposition") ?? "";
         const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
         const filename = star ? decodeURIComponent(star) : /filename="([^"]+)"/i.exec(disposition)?.[1] ?? id;
@@ -387,20 +387,20 @@ class Files {
 }
 
 class Documents {
-    constructor(private owl: Owl) {}
+    constructor(private gluon: Gluon) {}
     // A Word document (in your document style) saved to your cloud storage and
     // indexed in your knowledge base. Download it with storage.download(key).
     createWord(o: WordDocumentOptions): Promise<StoredFile> {
         const { title, markdown, subtitle, filename, folder } = o;
-        return this.owl.request<StoredFile>("POST", "/documents/word", o, { title, markdown, subtitle, filename, folder });
+        return this.gluon.request<StoredFile>("POST", "/documents/word", o, { title, markdown, subtitle, filename, folder });
     }
 }
 
 class Storage {
-    constructor(private owl: Owl) {}
+    constructor(private gluon: Gluon) {}
     // A file of your cloud storage, by its key.
     async download(key: string, o: PerCall = {}): Promise<{ filename: string; data: Uint8Array }> {
-        const res = await this.owl.raw(`/storage/file${query({ key })}`, o);
+        const res = await this.gluon.raw(`/storage/file${query({ key })}`, o);
         const disposition = res.headers.get("content-disposition") ?? "";
         const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
         const filename = star ? decodeURIComponent(star) : /filename="([^"]+)"/i.exec(disposition)?.[1] ?? key.split("/").pop() ?? key;
@@ -420,14 +420,14 @@ const query = (params: Record<string, string | number | boolean | Date | undefin
 const filterQuery = (f: HistoryFilter) => ({ agent: f.agent, api_key: f.keyId, since: f.since, until: f.until });
 
 class Conversations {
-    constructor(private owl: Owl) {}
+    constructor(private gluon: Gluon) {}
 
     // A page of conversations, newest first. Pass next_cursor back for the next page.
     list(o: PerCall & HistoryFilter & { limit?: number; cursor?: string } = {}): Promise<ConversationPage> {
-        return this.owl.request<ConversationPage>("GET", `/conversations${query({ ...filterQuery(o), limit: o.limit, cursor: o.cursor })}`, o);
+        return this.gluon.request<ConversationPage>("GET", `/conversations${query({ ...filterQuery(o), limit: o.limit, cursor: o.cursor })}`, o);
     }
 
-    // Every conversation, page after page:  for await (const c of owl.conversations.listAll()) …
+    // Every conversation, page after page:  for await (const c of gluon.conversations.listAll()) …
     async *listAll(o: PerCall & HistoryFilter = {}): AsyncGenerator<ConversationSummary> {
         let cursor: string | undefined;
         do {
@@ -439,7 +439,7 @@ class Conversations {
 
     // One conversation with its messages. tools: true adds each tool step.
     get(id: string, o: PerCall & { tools?: boolean } = {}): Promise<ConversationRecord> {
-        return this.owl.request<ConversationRecord>("GET", `/conversations/${encodeURIComponent(id)}${query({ tools: o.tools })}`, o);
+        return this.gluon.request<ConversationRecord>("GET", `/conversations/${encodeURIComponent(id)}${query({ tools: o.tools })}`, o);
     }
 
     // Your history as a file's text: json, jsonl (one conversation a line), csv
@@ -449,13 +449,13 @@ class Conversations {
         const path = o.id
             ? `/conversations/${encodeURIComponent(o.id)}/export${query({ format, tools: o.tools })}`
             : `/conversations/export${query({ ...filterQuery(o), format, tools: o.tools })}`;
-        const res = await this.owl.raw(path, o);
-        const filename = /filename="([^"]+)"/i.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `owlbot-history.${format}`;
+        const res = await this.gluon.raw(path, o);
+        const filename = /filename="([^"]+)"/i.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `gluon-history.${format}`;
         return { filename, mime: res.headers.get("content-type") ?? "text/plain", text: await res.text() };
     }
 
     async delete(id: string, o: PerCall = {}): Promise<void> {
-        await this.owl.request<void>("DELETE", `/conversations/${encodeURIComponent(id)}`, o);
+        await this.gluon.request<void>("DELETE", `/conversations/${encodeURIComponent(id)}`, o);
     }
 }
 
@@ -496,15 +496,15 @@ function anySignal(signals: AbortSignal[]): AbortSignal {
     return c.signal;
 }
 
-async function errorOf(res: Response): Promise<OwlError> {
-    let message = `Owl Bot answered ${res.status}.`;
+async function errorOf(res: Response): Promise<GluonError> {
+    let message = `Gluon answered ${res.status}.`;
     let code = "http_error";
     try {
         const j = await res.json();
         message = j?.error?.message ?? j?.message ?? message;
         code = j?.error?.code ?? code;
     } catch { /* not JSON */ }
-    return new OwlError(message, res.status, code);
+    return new GluonError(message, res.status, code);
 }
 
 // Server-sent events → { event, data } (data parsed as JSON).
@@ -540,14 +540,14 @@ async function* sse(body: ReadableStream<Uint8Array>): AsyncGenerator<{ event: s
     }
 }
 
-// Ready to use with apiKey (and baseUrl) per call, or OWLBOT_API_KEY / OWLBOT_BASE_URL.
-const owl = new Owl();
-export default owl;
-export const call = (o: CallOptions) => owl.call(o);
-export const stream = (o: CallOptions) => owl.stream(o);
-export const agents = owl.agents;
-export const models = owl.models;
-export const files = owl.files;
-export const conversations = owl.conversations;
-export const documents = owl.documents;
-export const storage = owl.storage;
+// Ready to use with apiKey (and baseUrl) per call, or GLUON_API_KEY / GLUON_BASE_URL.
+const gluon = new Gluon();
+export default gluon;
+export const call = (o: CallOptions) => gluon.call(o);
+export const stream = (o: CallOptions) => gluon.stream(o);
+export const agents = gluon.agents;
+export const models = gluon.models;
+export const files = gluon.files;
+export const conversations = gluon.conversations;
+export const documents = gluon.documents;
+export const storage = gluon.storage;

@@ -13,13 +13,13 @@
 # Secrets come from .env (never baked into images). Required in production:
 #   AGENT_SECRETS_KEY (same on every instance), FIREBASE_SERVICE_ACCOUNT_BASE64,
 #   CORS_ORIGINS, POSTGRES_* and your provider API keys.
-# The web app (owlbot_frontend) is static: host it on a CDN or its own nginx.
+# The web app (gluon_frontend) is static: host it on a CDN or its own nginx.
 
 x-app: &app
   build:
     context: .
     dockerfile: Dockerfile
-  image: owlbot-api:latest
+  image: gluon-api:latest
   restart: unless-stopped
   # Longer than the app's shutdown grace (25 s) so streaming replies can finish.
   stop_grace_period: 30s
@@ -133,7 +133,7 @@ services:
 
   converter:
     build:
-      context: ${CONVERTER_PATH:-../../python_prac/owlbot}
+      context: ${CONVERTER_PATH:-../../python_prac/gluon}
       dockerfile: Dockerfile
     restart: unless-stopped
     expose:

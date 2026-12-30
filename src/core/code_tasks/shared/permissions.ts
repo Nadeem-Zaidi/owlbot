@@ -1,6 +1,6 @@
-// Which commands owlbot-code may run without asking, from settings files:
-//   ~/.owlbot/settings.json            yours, for every project
-//   <project>/.owlbot/settings.json    this project's (wins on autoEdit)
+// Which commands gluon-code may run without asking, from settings files:
+//   ~/.gluon/settings.json            yours, for every project
+//   <project>/.gluon/settings.json    this project's (wins on autoEdit)
 // {
 //   "allow": ["npm test", "npm run *", "git status"],   run these without asking
 //   "deny":  ["git push*", "rm *"],                      never run these
@@ -16,7 +16,7 @@ import * as path from "node:path";
 export type Settings = { allow?: string[]; deny?: string[]; autoEdit?: boolean };
 export type Decision = { decision: "allow" | "deny" | "ask"; rule?: string };
 
-const SETTINGS = path.join(".owlbot", "settings.json");
+const SETTINGS = path.join(".gluon", "settings.json");
 // Read-only and always safe to run.
 export const DEFAULT_ALLOW = ["git status", "git diff", "pwd"];
 

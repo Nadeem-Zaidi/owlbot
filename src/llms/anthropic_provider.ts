@@ -15,41 +15,10 @@ import { isContextOverflow, OVERFLOW_MESSAGE, pruneToolResults, ResultSlot } fro
 import { configuredHistoryTokens, loopBudget } from "../core/context/budget";
 import { estimateTokens as estimateRequestTokens } from "./token_estimate";
 import { TokenCounts } from "../repository/usage_repository";
-import { needsTitle } from "./title_policy";
+import { DEFAULT_TITLE, TITLE_MAX_TOKENS, TITLE_PROMPT, cleanTitle, finalTitle, needsTitle, titleTranscript, userTextOf } from "./title_policy";
 
 type MessageParam = Anthropic.Beta.BetaMessageParam;
 type ContentBlockParam = Anthropic.Beta.BetaContentBlockParam;
-
-const TITLE_PROMPT = `
-You are an expert conversation title generator.
-
-Your task is to generate a short, meaningful, and descriptive title that summarizes the user's message or conversation.
-
-Rules:
-- Return only the title.
-- Do not include quotes or explanations.
-- Use 4 to 8 words whenever possible.
-- Focus on the main topic or intent.
-- Preserve important technical terms, product names, and acronyms.
-- Make the title specific and searchable.
-- Use Title Case.
-- Maximum 60 characters.
-
-Examples:
-User: "Can you explain how rotary positional embeddings work?"
-Title: Rotary Positional Embeddings Explained
-
-User: "What GPU do I need to run DeepSeek V3?"
-Title: DeepSeek V3 GPU Requirements
-
-User: "How does attention use query key and value matrices?"
-Title: Query Key Value Attention
-
-User: "I want to build an LLM from scratch"
-Title: Building an LLM From Scratch
-
-Return only the generated title.
-`.trim();
 
 export class AnthropicProvider implements ILLM {
     private client: Anthropic;
@@ -257,17 +226,19 @@ export class AnthropicProvider implements ILLM {
     }
 
     async summarizeChat(transcript: string): Promise<string> {
-        return (await this.generateTitle(transcript)).title;
+        return cleanTitle((await this.generateTitle(transcript)).raw) ?? DEFAULT_TITLE;
     }
 
     // Also returns the tokens it used, so chatStream can report them.
-    private async generateTitle(transcript: string): Promise<{ title: string; usage?: TokenCounts; model?: string }> {
+    // The model's raw answer (cleaned up by the caller), or null on failure.
+    private async generateTitle(transcript: string): Promise<{ raw: string | null; usage?: TokenCounts; model?: string }> {
+        const model = process.env.ANTHROPIC_SUMMARY_MODEL?.trim() || this.config.model;
         try {
             const response = await this.client.beta.messages.create({
-                model: this.config.model,
-                max_tokens: 2000,
+                model,
+                max_tokens: Math.max(TITLE_MAX_TOKENS, 2000),
                 system: TITLE_PROMPT,
-                ...this.requestOptions(this.config.model, "low"),
+                ...this.requestOptions(model, "low"),
                 messages: [{ role: "user", content: transcript }],
             });
             const text = response.content
@@ -275,10 +246,10 @@ export class AnthropicProvider implements ILLM {
                 .map((b) => b.text)
                 .join("")
                 .trim();
-            return { title: text || "New Conversation", usage: anthropicUsage(response.usage), model: response.model };
+            return { raw: text || null, usage: anthropicUsage(response.usage), model: response.model };
         } catch (error) {
-            console.error("Failed to generate title:", error);
-            return { title: "New Conversation" };
+            console.warn(`[title] anthropic title request failed: ${error instanceof Error ? error.message : error}`);
+            return { raw: null };
         }
     }
 
@@ -438,10 +409,10 @@ export class AnthropicProvider implements ILLM {
 
                     if (isFirstExchange && !titleGenerated) {
                         titleGenerated = true;
-                        const firstUserText = this.textParts(messages[0]?.content).join("\n");
-                        const generated = await this.generateTitle(`User: ${firstUserText}\n\nAssistant: ${text}`);
+                        const firstUserText = userTextOf(messages);
+                        const generated = await this.generateTitle(titleTranscript(firstUserText, text));
                         if (generated.usage) yield usageIncrement(generated.usage, generated.model, "title");
-                        const title = generated.title;
+                        const title = finalTitle(generated.raw, firstUserText);
                         await this.messageService.updateTitle(sessionId, userId, title);
                         yield { type: "session_title", content: title };
                     }

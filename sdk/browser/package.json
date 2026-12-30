@@ -1,8 +1,8 @@
 {
-  "name": "owlbot-browser",
+  "name": "gluon-browser",
   "version": "0.1.0",
   "private": true,
-  "description": "Owl Bot for Chrome and Edge: highlights what needs your attention on any page, and saves Word documents to your Owl Bot storage.",
+  "description": "Gluon for Chrome and Edge: highlights what needs your attention on any page, and saves Word documents to your Gluon storage.",
   "license": "UNLICENSED",
   "scripts": {
     "build": "node build.mjs",

@@ -18,7 +18,7 @@ export async function fetchPageText(rawUrl: string): Promise<{ url: string; text
             res = await publicFetch(url, {
                 redirect: "manual",
                 signal: AbortSignal.timeout(TIMEOUT_MS),
-                headers: { "user-agent": "Mozilla/5.0 (compatible; OwlBot-Watcher/1.0)", accept: "text/html,text/plain,application/json;q=0.9,*/*;q=0.5" },
+                headers: { "user-agent": "Mozilla/5.0 (compatible; Gluon-Watcher/1.0)", accept: "text/html,text/plain,application/json;q=0.9,*/*;q=0.5" },
             });
         } catch (e: any) {
             throw new PageError(e?.name === "TimeoutError" ? "The page took too long to respond" : "The page couldn't be reached");

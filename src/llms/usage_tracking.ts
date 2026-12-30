@@ -89,12 +89,13 @@ function add(into: TokenCounts, more: TokenCounts) {
  *  - emits a single { type: "usage" } chunk before the turn's last chunk.
  */
 export class UsageTrackingLLM implements ILLM {
-    // Set once at startup (billing): returns a message when the user is over
-    // their plan's monthly credits. Applies to every feature, since they all
-    // call chatStream through this wrapper.
-    // pendingUsd: what the turn in progress has cost so far (not yet saved),
-    // so a long agent run stops between model calls once the credit is used up.
-    static quotaGate: ((userId: string, pendingUsd?: number) => Promise<string | null>) | null = null;
+    // Set once at startup (billing): returns a message when the user can't
+    // run a model — no active plan, or (on app models) no credit left.
+    // Applies to every feature, since they all call chatStream through this
+    // wrapper. pendingUsd: what the turn in progress has cost so far (not yet
+    // saved), so a long agent run stops between model calls once the credit
+    // is used up. byok: the user's own API key (needs the plan, not credit).
+    static quotaGate: ((userId: string, pendingUsd?: number, opts?: { byok?: boolean }) => Promise<string | null>) | null = null;
 
     // `byok`: this provider runs on the user's own API key — no quota check,
     // and its usage is recorded as BYOK (excluded from the plan's quota).
@@ -107,9 +108,9 @@ export class UsageTrackingLLM implements ILLM {
     // compaction usage on the chat, on this provider's key (app or the user's own).
     async summarize(system: string, text: string, ctx?: SummarizeContext, opts?: SummarizeOptions) {
         if (!this.inner.summarize) throw new Error("This model can't summarize chats");
-        // Same plan check as a chat turn (own keys aren't limited).
-        if (ctx && !this.byok && UsageTrackingLLM.quotaGate) {
-            const blocked = await UsageTrackingLLM.quotaGate(ctx.userId).catch(() => null);
+        // Same check as a chat turn (own keys need the plan, not credit).
+        if (ctx && UsageTrackingLLM.quotaGate) {
+            const blocked = await UsageTrackingLLM.quotaGate(ctx.userId, 0, { byok: !!this.byok }).catch(() => null);
             if (blocked) throw Object.assign(new Error(blocked), { status: 402, code: "quota_exceeded" });
         }
         const res = await this.inner.summarize(system, text, ctx, opts);
@@ -136,7 +137,7 @@ export class UsageTrackingLLM implements ILLM {
         let cost: number | null = 0;
         let servedBy = model ?? this.inner.getModel();
         let emitted = false;
-        const blocked = !this.byok && UsageTrackingLLM.quotaGate ? await UsageTrackingLLM.quotaGate(userId).catch(() => null) : null;
+        const blocked = UsageTrackingLLM.quotaGate ? await UsageTrackingLLM.quotaGate(userId, 0, { byok: !!this.byok }).catch(() => null) : null;
         if (blocked) {
             yield { type: "error", code: "quota_exceeded", message: blocked } as unknown as LLMMessage;
             return;

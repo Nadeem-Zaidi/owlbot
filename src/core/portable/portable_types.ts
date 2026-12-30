@@ -1,10 +1,10 @@
-// The Owl Bot export file: agents and Agent Studio projects as plain JSON,
+// The Gluon export file: agents and Agent Studio projects as plain JSON,
 // portable between accounts and servers. Nothing in it is tied to one
 // database — agents are referenced by `ref`, documents and skills by name —
 // and it never contains secrets (tokens and secret header values are left
 // out; the importer types them in).
 
-export const EXPORT_FORMAT = "owlbot-export";
+export const EXPORT_FORMAT = "gluon-export";
 export const EXPORT_VERSION = 1;
 
 export type PortableFunction = {

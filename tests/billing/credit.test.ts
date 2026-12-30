@@ -1,22 +1,26 @@
-// Prepaid credit: balance = credit added − platform fees − usage cost; the
-// monthly fee is charged once; a payment confirmed twice credits once;
-// refunds, the gate and the welcome credit. In-memory fakes, no DB.
+// Plan + prepaid credit: the $2/month plan (a Razorpay subscription) keeps
+// Gluon open; credit only pays for messages ($5 added = $5). A payment
+// confirmed twice counts once; refunds, the gate, own keys and the welcome
+// credit. In-memory fakes, no DB.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { BillingService } from "../../src/service/billing/billing_service";
-import { BillingConfig, chargeFor, feePeriod } from "../../src/service/billing/billing_config";
+import { BillingConfig, chargeFor } from "../../src/service/billing/billing_config";
 
 const none = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
+const ENTITLED = ["active", "authenticated", "pending"];
+const unix = (d: Date) => Math.floor(d.getTime() / 1000);
 
 function fakeRepo() {
     const ledger: any[] = [];
     const orders = new Map<string, any>();
+    const subs = new Map<string, any>();
+    const payments: any[] = [];
     const wallets = new Map<string, Date>();
     const events = new Set<string>();
     let usage: any[] = [];
-    const keyOf = (e: any) =>
-        e.payment_id ? `p:${e.payment_id}:${e.kind}` : e.kind === "platform_fee" ? `f:${e.user_id}:${e.period}` : e.kind === "welcome" ? `w:${e.user_id}` : null;
+    const keyOf = (e: any) => (e.payment_id ? `p:${e.payment_id}:${e.kind}` : e.kind === "welcome" ? `w:${e.user_id}` : null);
     const repo = {
         touchAccount: async () => {},
         emailOf: async (u: string) => (u === "owner" ? "owner@example.com" : null),
@@ -40,89 +44,138 @@ function fakeRepo() {
         getOrder: async (id: string) => orders.get(id) ?? null,
         orderByPayment: async (pid: string) => [...orders.values()].find((o) => o.payment_id === pid) ?? null,
         markOrder: async (id: string, status: string, pid: string | null) => { const o = orders.get(id); if (o) { o.status = status; o.payment_id = pid ?? o.payment_id; } },
-        recordPayment: async () => {},
+        recordPayment: async (p: any) => { payments.push(p); },
+        currentPlan: async (u: string) => [...subs.values()].reverse().find((s) => s.user_id === u &&
+            (ENTITLED.includes(s.status) || (["cancelled", "completed"].includes(s.status) && s.current_end > new Date()))) ?? null,
+        getPlanSubscription: async (id: string) => subs.get(id) ?? null,
+        insertPlanSubscription: async (s: any) => { if (!subs.has(s.id)) subs.set(s.id, { ...s, current_start: null, current_end: null, cancel_at_cycle_end: false, created_at: new Date() }); },
+        updatePlanSubscription: async (id: string, patch: any) => {
+            const s = subs.get(id); if (!s) return;
+            for (const [k, v] of Object.entries(patch)) if (v !== null && v !== undefined) s[k] = v;
+        },
+        expireUnpaidPlans: async () => {},
+        lastPlanPayment: async (u: string) => payments.filter((p) => p.user_id === u && p.kind === "platform").at(-1) ?? null,
         claimEvent: async (id: string) => (events.has(id) ? false : (events.add(id), true)),
         releaseEvent: async (id: string) => { events.delete(id); },
         usageSince: async () => usage,
     };
-    return { repo, ledger, orders, setUsage: (u: any[]) => { usage = u; } };
+    return { repo, ledger, subs, payments, setUsage: (u: any[]) => { usage = u; } };
 }
 
-const PRICES: BillingConfig = { platformFeeUsd: 2, packsUsd: [5, 10, 20], currency: "INR", usdInr: 86, markupPct: 0, welcomeUsd: 0, lowBalanceUsd: 1 };
+const PRICES: BillingConfig = { planUsd: 2, razorpayPlanId: "plan_gluon", packsUsd: [5, 10, 20], currency: "INR", usdInr: 86, markupPct: 0, welcomeUsd: 0, lowBalanceUsd: 1 };
 
 function setup(over: Partial<BillingConfig> = {}, enforce = true) {
     const f = fakeRepo();
     let n = 0;
-    const razorpay = { orders: { create: async (b: any) => ({ id: `order_${++n}`, ...b }) } };
+    const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+    const razorpay = {
+        orders: { create: async (b: any) => ({ id: `order_${++n}`, ...b }) },
+        subscriptions: {
+            create: async () => ({ id: `sub_${++n}`, status: "created" }),
+            fetch: async () => ({ status: "active", current_start: unix(new Date()), current_end: unix(periodEnd) }),
+            cancel: async () => ({ status: "active" }),
+        },
+    };
     const svc = new BillingService(f.repo as any,
         { keyId: "rzp_test", keySecret: "secret", webhookSecret: "whsec", enforce, exemptEmails: ["owner@example.com"] },
         razorpay, () => ({ ...PRICES, ...over }));
+    const sign = (a: string, b: string) => createHmac("sha256", "secret").update(`${a}|${b}`).digest("hex");
     const pay = async (user: string, usd: number, paymentId = `pay_${usd}_${Math.random()}`) => {
         const o = await svc.startTopup(user, null, usd);
-        const sig = createHmac("sha256", "secret").update(`${o.orderId}|${paymentId}`).digest("hex");
-        await svc.verifyTopup(user, { razorpay_order_id: o.orderId, razorpay_payment_id: paymentId, razorpay_signature: sig });
+        await svc.verifyTopup(user, { razorpay_order_id: o.orderId, razorpay_payment_id: paymentId, razorpay_signature: sign(o.orderId, paymentId) });
         return { order: o, paymentId };
+    };
+    const subscribe = async (user: string) => {
+        const p = await svc.startPlan(user, null);
+        await svc.verifyPlan(user, { razorpay_subscription_id: p.subscriptionId, razorpay_payment_id: `pay_plan_${p.subscriptionId}`, razorpay_signature: sign(`pay_plan_${p.subscriptionId}`, p.subscriptionId) });
+        return p.subscriptionId;
     };
     const webhook = (body: any, id: string) => {
         const raw = Buffer.from(JSON.stringify(body));
         return svc.handleWebhook(raw, createHmac("sha256", "whsec").update(raw).digest("hex"), id);
     };
-    return { svc, f, pay, webhook };
+    return { svc, f, pay, subscribe, webhook, periodEnd };
 }
 
-describe("prepaid credit", () => {
-    it("blocks a new account until it adds credit, with a clear message", async () => {
-        const { svc } = setup();
-        assert.match(String(await svc.checkAllowed("u1")), /Add credit to start/);
-    });
-
-    it("takes the platform fee from the first top-up, once a month", async () => {
-        const { svc, f, pay } = setup();
+describe("plan + credit", () => {
+    it("needs the plan before anything, with a clear message", async () => {
+        const { svc, pay } = setup();
         await pay("u1", 5);
-        let w = await svc.wallet("u1", true);
-        assert.equal(w.balanceUsd, 3);
-        await pay("u1", 10);
-        w = await svc.wallet("u1", true);
-        assert.equal(w.balanceUsd, 13);
-        assert.equal(f.ledger.filter((r) => r.kind === "platform_fee").length, 1);
-        assert.equal(f.ledger.find((r) => r.kind === "platform_fee").period, feePeriod());
-        assert.equal(await svc.checkAllowed("u1"), null);
+        assert.match(String(await svc.checkAllowed("u1")), /Start your Gluon plan/);
+        assert.match(String(await svc.checkAllowed("u1", 0, { byok: true })), /Start your Gluon plan/);
     });
 
-    it("takes usage off the balance and blocks at zero", async () => {
-        const { svc, f, pay } = setup();
+    it("keeps the plan and credit separate: $5 added is $5 to spend", async () => {
+        const { svc, f, pay, subscribe } = setup();
+        await subscribe("u1");
+        await pay("u1", 5);
+        const w = await svc.wallet("u1", true);
+        assert.equal(w.planActive, true);
+        assert.equal(w.balanceUsd, 5);
+        assert.equal(f.ledger.some((r) => r.kind === "platform_fee"), false);
+        assert.equal(await svc.checkAllowed("u1"), null);
+        assert.equal(f.payments.filter((p) => p.kind === "platform").length, 1);
+    });
+
+    it("with the plan but no credit, only the user's own key works", async () => {
+        const { svc, subscribe } = setup();
+        await subscribe("u1");
+        assert.match(String(await svc.checkAllowed("u1")), /out of credit/);
+        assert.equal(await svc.checkAllowed("u1", 0, { byok: true }), null);
+    });
+
+    it("takes usage off the credit and stops at zero", async () => {
+        const { svc, f, pay, subscribe } = setup();
+        await subscribe("u1");
         await pay("u1", 5);
         f.setUsage([{ model: "claude-opus-5-5", cost_usd: 1.25, ...none }]);
-        assert.equal((await svc.wallet("u1", true)).balanceUsd, 1.75);
-        f.setUsage([{ model: "claude-opus-5-5", cost_usd: 3.5, ...none }]);
-        const w = await svc.wallet("u1", true);
-        assert.equal(w.balanceUsd, -0.5);
-        assert.equal(w.allowed, false);
+        assert.equal((await svc.wallet("u1", true)).balanceUsd, 3.75);
+        f.setUsage([{ model: "claude-opus-5-5", cost_usd: 5.5, ...none }]);
+        await svc.wallet("u1", true);
         assert.match(String(await svc.checkAllowed("u1")), /out of credit/);
     });
 
-    it("prices older rows without a stored cost, and applies the markup", async () => {
-        const { svc, f, pay } = setup({ markupPct: 10, platformFeeUsd: 0 });
-        await pay("u1", 10);
-        f.setUsage([{ model: "claude-opus-5-5", cost_usd: 1, ...none, input_tokens: 1_000_000 }]); // $1 stored + $4 at today's price
-        assert.ok(Math.abs((await svc.wallet("u1", true)).balanceUsd - (10 - 5.5)) < 1e-9);
+    it("a cancelled plan works until the paid month ends, and a halted one stops", async () => {
+        const { svc, f, subscribe, pay, webhook } = setup();
+        const id = await subscribe("u1");
+        await pay("u1", 5);
+        await svc.cancelPlan("u1");
+        assert.equal((await svc.overview("u1")).plan.status, "ending");
+        assert.equal(await svc.checkAllowed("u1"), null);
+        f.subs.get(id).cancel_at_cycle_end = false;
+        await webhook({ event: "subscription.halted", payload: { subscription: { entity: { id, status: "halted" } } } }, "evt_h");
+        await svc.wallet("u1", true);
+        assert.match(String(await svc.checkAllowed("u1")), /Start your Gluon plan/);
     });
 
-    it("credits a payment once when Checkout and the webhook both confirm it", async () => {
+    it("renews from the webhook and records the payment", async () => {
+        const { svc, f, subscribe, webhook } = setup();
+        const id = await subscribe("u1");
+        const next = new Date(Date.now() + 60 * 86_400_000);
+        await webhook({ event: "subscription.charged", payload: {
+            subscription: { entity: { id, status: "active", current_start: unix(new Date()), current_end: unix(next) } },
+            payment: { entity: { id: "pay_renew", amount: 17_200, currency: "INR", status: "captured" } },
+        } }, "evt_r");
+        const o = await svc.overview("u1");
+        assert.equal(o.plan.status, "active");
+        assert.equal(new Date(o.plan.renewsAt!).getTime(), unix(next) * 1000);
+        assert.equal(f.payments.filter((p) => p.kind === "platform").length, 2);
+    });
+
+    it("won't start a second plan while one is active", async () => {
+        const { svc, subscribe } = setup();
+        await subscribe("u1");
+        await assert.rejects(svc.startPlan("u1", null), /already active/);
+    });
+
+    it("credits a top-up once when Checkout and the webhook both confirm it", async () => {
         const { svc, f, pay, webhook } = setup();
         const { order, paymentId } = await pay("u1", 10);
         const r = await webhook({ event: "payment.captured", payload: { payment: { entity: { id: paymentId, order_id: order.orderId, amount: order.amount, currency: "INR" } } } }, "evt_1");
         assert.equal(r.handled, true);
         assert.equal(f.ledger.filter((x) => x.kind === "topup").length, 1);
-        assert.equal((await svc.wallet("u1", true)).balanceUsd, 8);
+        assert.equal((await svc.wallet("u1", true)).balanceUsd, 10);
         assert.equal((await webhook({ event: "payment.captured", payload: {} }, "evt_1")).reason, "duplicate");
-    });
-
-    it("credits from the webhook alone (tab closed before Checkout returned)", async () => {
-        const { svc, webhook } = setup();
-        const o = await svc.startTopup("u1", null, 5);
-        await webhook({ event: "order.paid", payload: { payment: { entity: { id: "pay_x", order_id: o.orderId, amount: o.amount, currency: "INR" } } } }, "evt_2");
-        assert.equal((await svc.wallet("u1", true)).balanceUsd, 3);
     });
 
     it("refuses a payment that doesn't match its order, and a bad signature", async () => {
@@ -136,43 +189,40 @@ describe("prepaid credit", () => {
     });
 
     it("takes back a refunded share of the credit", async () => {
-        const { svc, pay, webhook } = setup({ platformFeeUsd: 0 });
+        const { svc, pay, webhook } = setup();
         const { order, paymentId } = await pay("u1", 10);
         await webhook({ event: "refund.processed", payload: { refund: { entity: { id: "rfnd_1", payment_id: paymentId, amount: order.amount / 2 } } } }, "evt_4");
         assert.equal((await svc.wallet("u1", true)).balanceUsd, 5);
     });
 
-    it("never charges exempt users or charges anything while billing is off", async () => {
-        const a = setup();
-        assert.equal(await a.svc.checkAllowed("owner"), null);
-        const b = setup({}, false);
-        await b.pay("u1", 5);
-        assert.equal(await b.svc.checkAllowed("u1"), null);
-        assert.equal((await b.svc.wallet("u1", true)).balanceUsd, 5); // no fee while off
+    it("never limits exempt users, or anyone while billing is off", async () => {
+        assert.equal(await setup().svc.checkAllowed("owner"), null);
+        assert.equal(await setup({}, false).svc.checkAllowed("u1"), null);
     });
 
-    it("gives the welcome credit once, with no fee until the first top-up", async () => {
-        const { svc, f } = setup({ welcomeUsd: 0.5 });
+    it("gives the welcome credit once", async () => {
+        const { svc } = setup({ welcomeUsd: 0.5 });
         assert.equal((await svc.wallet("u1", true)).balanceUsd, 0.5);
         assert.equal((await svc.wallet("u1", true)).balanceUsd, 0.5);
-        assert.equal(f.ledger.filter((r) => r.kind === "platform_fee").length, 0);
-        assert.equal(await svc.checkAllowed("u1"), null);
     });
 
-    it("converts packs to paise at the configured rate", () => {
+    it("converts prices to paise at the configured rate", () => {
         assert.equal(chargeFor(5, PRICES), 43_000);
+        assert.equal(chargeFor(2, PRICES), 17_200);
         assert.equal(chargeFor(5, { ...PRICES, currency: "USD" }), 500);
     });
 
-    it("shows this month's fee, usage and what was added", async () => {
-        const { svc, f, pay } = setup();
+    it("shows the plan, the credit and this month's usage", async () => {
+        const { svc, f, pay, subscribe } = setup();
+        await subscribe("u1");
         await pay("u1", 10);
         f.setUsage([{ model: "x", cost_usd: 0.75, ...none }]);
         const o = await svc.overview("u1");
-        assert.equal(o.balanceUsd, 7.25);
-        assert.deepEqual(o.thisMonth, { usageUsd: 0.75, feeUsd: 2, addedUsd: 10 });
-        assert.equal(o.platformFee.status, "paid");
-        assert.deepEqual(o.activity.map((a) => a.kind), ["platform_fee", "topup"]);
-        assert.equal(o.packs[0].amount, 43_000);
+        assert.equal(o.balanceUsd, 9.25);
+        assert.deepEqual(o.thisMonth, { usageUsd: 0.75, addedUsd: 10 });
+        assert.equal(o.plan.status, "active");
+        assert.equal(o.plan.amount, 17_200);
+        assert.equal(o.plan.available, true);
+        assert.deepEqual(o.activity.map((a) => a.kind), ["topup"]);
     });
 });

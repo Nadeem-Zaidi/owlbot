@@ -7,9 +7,9 @@ import type { AddressInfo } from "node:net";
 import { ApiHistory, csvRows, toMarkdown, toTranscript } from "../../src/service/api_history";
 import type { ApiSessionFilter, ApiSessionRow } from "../../src/repository/sessiopn_repository";
 import { createSdkRouter } from "../../src/routes/sdk_routes";
-import { Owl, OwlError } from "../../sdk/typescript/src/index";
+import { Gluon, GluonError } from "../../sdk/typescript/src/index";
 
-const KEY = "sk-owl-v1-test";
+const KEY = "sk-gluon-v1-test";
 const U = "user-1";
 const t = (min: number) => new Date(Date.UTC(2026, 11, 20, 10, min));
 
@@ -46,9 +46,9 @@ describe("history transcripts", () => {
     });
 });
 
-describe("Owl SDK ↔ /api/sdk/conversations", () => {
+describe("Gluon SDK ↔ /api/sdk/conversations", () => {
     let server: ReturnType<express.Express["listen"]>;
-    let owl: Owl;
+    let gluon: Gluon;
     const sessions: (ApiSessionRow & { userid: string })[] = [];
     const messages = new Map<string, any[]>();
     const tagged: [string, string][] = [];
@@ -98,66 +98,66 @@ describe("Owl SDK ↔ /api/sdk/conversations", () => {
         }));
         server = app.listen(0);
         await new Promise((r) => server.once("listening", r));
-        owl = new Owl({ apiKey: KEY, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+        gluon = new Gluon({ apiKey: KEY, baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
     });
     after(() => server.close());
 
     it("tags a new conversation with the key that started it", async () => {
-        await owl.call({ input: "Hi" });
+        await gluon.call({ input: "Hi" });
         assert.deepEqual(tagged, [["conv-new", "key-1"]]);
     });
 
     it("lists newest first, page by page, with filters", async () => {
-        const first = await owl.conversations.list({ limit: 2 });
+        const first = await gluon.conversations.list({ limit: 2 });
         assert.deepEqual(first.conversations.map((c) => c.id), ["conv-5", "conv-4"]);
         assert.ok(first.next_cursor);
-        const second = await owl.conversations.list({ limit: 2, cursor: first.next_cursor! });
+        const second = await gluon.conversations.list({ limit: 2, cursor: first.next_cursor! });
         assert.deepEqual(second.conversations.map((c) => c.id), ["conv-3", "conv-2"]);
 
         const all: string[] = [];
-        for await (const c of owl.conversations.listAll()) all.push(c.id);
+        for await (const c of gluon.conversations.listAll()) all.push(c.id);
         assert.deepEqual(all, ["conv-5", "conv-4", "conv-3", "conv-2", "conv-1"]);
 
-        assert.deepEqual((await owl.conversations.list({ agent: "ag-1" })).conversations.map((c) => [c.id, c.agent?.name]), [["conv-5", "Researcher"]]);
-        assert.deepEqual((await owl.conversations.list({ keyId: "key-2" })).conversations.map((c) => c.id), ["conv-4", "conv-2"]);
-        assert.deepEqual((await owl.conversations.list({ since: t(4) })).conversations.map((c) => c.id), ["conv-5", "conv-4"]);
-        await assert.rejects(owl.conversations.list({ since: "yesterday-ish" }), (e: any) => e instanceof OwlError && e.status === 400);
-        await assert.rejects(owl.conversations.list({ cursor: "garbage" }), /cursor/);
+        assert.deepEqual((await gluon.conversations.list({ agent: "ag-1" })).conversations.map((c) => [c.id, c.agent?.name]), [["conv-5", "Researcher"]]);
+        assert.deepEqual((await gluon.conversations.list({ keyId: "key-2" })).conversations.map((c) => c.id), ["conv-4", "conv-2"]);
+        assert.deepEqual((await gluon.conversations.list({ since: t(4) })).conversations.map((c) => c.id), ["conv-5", "conv-4"]);
+        await assert.rejects(gluon.conversations.list({ since: "yesterday-ish" }), (e: any) => e instanceof GluonError && e.status === 400);
+        await assert.rejects(gluon.conversations.list({ cursor: "garbage" }), /cursor/);
     });
 
     it("reads one conversation, never someone else's", async () => {
-        const c = await owl.conversations.get("conv-5");
+        const c = await gluon.conversations.get("conv-5");
         assert.equal(c.title, "Chat 5");
         assert.deepEqual(c.messages.map((m) => m.role), ["user", "assistant"]);
-        assert.deepEqual((await owl.conversations.get("conv-5", { tools: true })).messages.map((m) => m.role), ["user", "tool", "assistant"]);
-        await assert.rejects(owl.conversations.get("conv-x"), (e: any) => e.status === 404);
+        assert.deepEqual((await gluon.conversations.get("conv-5", { tools: true })).messages.map((m) => m.role), ["user", "tool", "assistant"]);
+        await assert.rejects(gluon.conversations.get("conv-x"), (e: any) => e.status === 404);
     });
 
     it("exports one conversation or all of them", async () => {
-        const md = await owl.conversations.export({ id: "conv-5" });
+        const md = await gluon.conversations.export({ id: "conv-5" });
         assert.match(md.filename, /\.md$/);
         assert.match(md.text, /^# Chat 5/);
 
-        const jsonl = await owl.conversations.export({ format: "jsonl" });
-        assert.match(jsonl.filename, /^owlbot-sdk-history-.*\.jsonl$/);
+        const jsonl = await gluon.conversations.export({ format: "jsonl" });
+        assert.match(jsonl.filename, /^gluon-sdk-history-.*\.jsonl$/);
         const lines = jsonl.text.trim().split("\n").map((l) => JSON.parse(l));
         assert.deepEqual(lines.map((c) => c.id), ["conv-5", "conv-4", "conv-3", "conv-2", "conv-1"]);
 
-        const json = JSON.parse((await owl.conversations.export({ format: "json", keyId: "key-2" })).text);
+        const json = JSON.parse((await gluon.conversations.export({ format: "json", keyId: "key-2" })).text);
         assert.deepEqual(json.conversations.map((c: any) => c.id), ["conv-4", "conv-2"]);
 
-        const csv = (await owl.conversations.export({ format: "csv" })).text.trim().split("\r\n");
+        const csv = (await gluon.conversations.export({ format: "csv" })).text.trim().split("\r\n");
         assert.equal(csv[0], "conversation_id,conversation_title,agent,created_at,role,model,text,files");
         assert.equal(csv.length, 1 + 5 * 2);
 
-        await assert.rejects(owl.conversations.export({ format: "pdf" as any }), /format must be/);
-        await assert.rejects(owl.conversations.export({ id: "conv-5", format: "csv" }), /md or json/);
+        await assert.rejects(gluon.conversations.export({ format: "pdf" as any }), /format must be/);
+        await assert.rejects(gluon.conversations.export({ id: "conv-5", format: "csv" }), /md or json/);
     });
 
     it("deletes a conversation", async () => {
-        await owl.conversations.delete("conv-1");
-        await assert.rejects(owl.conversations.get("conv-1"), (e: any) => e.status === 404);
-        await assert.rejects(owl.conversations.delete("conv-x"), (e: any) => e.status === 404);
+        await gluon.conversations.delete("conv-1");
+        await assert.rejects(gluon.conversations.get("conv-1"), (e: any) => e.status === 404);
+        await assert.rejects(gluon.conversations.delete("conv-x"), (e: any) => e.status === 404);
         assert.ok(sessions.some((s) => s.id === "conv-x"));
     });
 });

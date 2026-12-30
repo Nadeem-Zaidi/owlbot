@@ -10,14 +10,14 @@ const MAX_TIMEOUT_MINUTES = 15;
 const HEAD = 2_000;
 const TAIL = 6_000;
 
-// Runs a command on the user's computer through the Owl Bot desktop app.
+// Runs a command on the user's computer through the Gluon desktop app.
 // Only added to an agent's tools for a live desktop chat of its owner (see
 // AgentService.buildRun); the user approves every command in a native dialog.
 export function createLocalCommandTool(broker: LocalCommandBroker): ToolDefinition {
     return {
         name: LOCAL_COMMAND_TOOL,
         description:
-            "Runs ONE shell command on the user's own Windows/macOS/Linux computer (through the Owl Bot desktop app). " +
+            "Runs ONE shell command on the user's own Windows/macOS/Linux computer (through the Gluon desktop app). " +
             "The user sees the exact command and must approve it, so: " +
             "(1) Before the first command, show a short numbered plan and what each step changes. " +
             "(2) Check before acting — e.g. `winget list --id Git.Git` before installing, so steps are safe to repeat. " +
@@ -39,7 +39,7 @@ export function createLocalCommandTool(broker: LocalCommandBroker): ToolDefiniti
             required: ["command", "shell", "reason"],
         },
         execute: async (args, ctx) => {
-            if (!ctx.emit || !ctx.userId) throw new Error("Local commands only work in a live chat in the Owl Bot desktop app.");
+            if (!ctx.emit || !ctx.userId) throw new Error("Local commands only work in a live chat in the Gluon desktop app.");
             const command = String(args.command ?? "").trim();
             if (!command) throw new Error("command is required");
             if (command.length > MAX_COMMAND) throw new Error(`command must be at most ${MAX_COMMAND} characters`);

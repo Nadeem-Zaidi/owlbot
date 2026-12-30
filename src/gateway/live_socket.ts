@@ -36,7 +36,7 @@ export class LiveSocketServer implements UpgradeHandler {
 
     constructor(private bus: EventBus, private verify: VerifyToken, private allowedOrigins: string[] = [], opts: { authTimeoutMs?: number } = {}) {
         this.authTimeoutMs = opts.authTimeoutMs ?? AUTH_TIMEOUT_MS;
-        registerGauge("owl_live_sockets", "Signed-in live-event sockets in this process", () => [...this.byUser.values()].reduce((n, s) => n + s.size, 0));
+        registerGauge("gluon_live_sockets", "Signed-in live-event sockets in this process", () => [...this.byUser.values()].reduce((n, s) => n + s.size, 0));
     }
 
     attach(server: http.Server): void {

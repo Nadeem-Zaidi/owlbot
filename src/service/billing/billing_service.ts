@@ -1,35 +1,42 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Razorpay from "razorpay";
-import { BillingRepository, LedgerRow, OrderRow } from "../../repository/billing_repository";
+import { BillingRepository, LedgerRow, OrderRow, SubscriptionRow } from "../../repository/billing_repository";
 import { AgentError } from "../agents/agent_service";
-import { BillingConfig, billingConfig, chargeFor, feePeriod, roundUsd } from "./billing_config";
+import { BillingConfig, billingConfig, chargeFor, roundUsd } from "./billing_config";
 import { chargedCostUsd } from "../usage_pricing";
 
 // The parts of the Razorpay SDK used here (so tests can pass a fake).
 export type RazorpayClient = {
     orders: { create(body: any): Promise<any> };
+    subscriptions: {
+        create(body: any): Promise<any>;
+        fetch(id: string): Promise<any>;
+        cancel(id: string, cancelAtCycleEnd?: boolean): Promise<any>;
+    };
 };
 
-// A user's prepaid credit, in US dollars.
+// A user's plan and prepaid credit.
 export type WalletStatus = {
-    balanceUsd: number;      // what's left: credit added − fees − usage
-    creditUsd: number;       // ledger total: top-ups + welcome − fees − refunds
+    planActive: boolean;     // the $2/month plan is paid up (or still inside a cancelled month)
+    balanceUsd: number;      // credit left: added − refunds − usage
+    creditUsd: number;       // ledger total (top-ups, welcome, refunds, adjustments)
     usageUsd: number;        // charged for usage since the wallet opened
     paid: boolean;           // has topped up at least once
     exempt: boolean;
-    allowed: boolean;
     startedAt: Date;
 };
 
 const CACHE_MS = 20_000;
+// Razorpay schedules a finite number of renewals up front: ten years of months.
+const PLAN_RENEWALS = 120;
 
 const hmac = (secret: string, message: string) => createHmac("sha256", secret).update(message).digest("hex");
 const safeEqual = (a: string, b: string) => {
     const x = Buffer.from(a), y = Buffer.from(b);
     return x.length === y.length && timingSafeEqual(x, y);
 };
+const toDate = (unix?: number | null) => (unix ? new Date(unix * 1000) : null);
 const monthStart = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
-const nextMonthStart = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
 
 const usd = (n: number) => `$${Math.abs(n).toFixed(2)}`;
 
@@ -38,26 +45,22 @@ function describe(row: LedgerRow): string {
     switch (row.kind) {
         case "topup": return "Credit added";
         case "welcome": return "Welcome credit";
-        case "platform_fee": {
-            const [y, m] = (row.period ?? "").split("-").map(Number);
-            const month = y && m ? new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" }) : "";
-            return `Platform fee${month ? ` · ${month}` : ""}`;
-        }
+        case "platform_fee": return "Platform fee"; // older rows, from before the plan
         case "refund": return "Refund";
         default: return row.note || "Adjustment";
     }
 }
 
-// Prepaid credit: top-ups through Razorpay Orders, usage taken off at its
-// stored cost, and a monthly platform fee. Stateless apart from Postgres (plus
-// a short status cache), so it scales across several backend instances. Every
-// money-in and money-out row has a unique key, so a payment confirmed by both
-// Checkout and the webhook, or a fee charged by two instances, counts once.
+// Billing is two separate things, so neither is confusing:
+//  - the plan: $2 a month through a Razorpay subscription; it keeps Gluon open;
+//  - credit: prepaid top-ups through Razorpay Orders; only messages use it.
+// Stateless apart from Postgres (plus a short status cache), so it scales
+// across several backend instances. Every payment has a unique key, so one
+// confirmed by both Checkout and the webhook counts once.
 export class BillingService {
     private razorpay: RazorpayClient | null;
     private cache = new Map<string, { status: WalletStatus; at: number }>();
     private knownUsers = new Set<string>();
-    private feeCharged = new Set<string>(); // `${user}:${period}` this process already charged
 
     constructor(
         private repo: BillingRepository,
@@ -65,7 +68,7 @@ export class BillingService {
             keyId: process.env.RAZORPAY_KEY_ID ?? "",
             keySecret: process.env.RAZORPAY_KEY_SECRET ?? "",
             webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET ?? "",
-            // Balances are only enforced (and fees only charged) when this is on.
+            // The plan and the balance are only enforced when this is on.
             enforce: process.env.BILLING_ENABLED === "true",
             exemptEmails: (process.env.BILLING_EXEMPT_EMAILS ?? process.env.OWNER_EMAILS ?? "")
                 .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
@@ -87,26 +90,22 @@ export class BillingService {
         await this.repo.touchAccount(userId, email).catch(() => this.knownUsers.delete(userId));
     }
 
-    // ── balance ──
+    // ── plan + balance ──
     async wallet(userId: string, fresh = false): Promise<WalletStatus> {
         const cached = this.cache.get(userId);
         if (!fresh && cached && Date.now() - cached.at < CACHE_MS) return cached.status;
 
         const cfg = this.prices();
-        const exempt = await this.isExempt(userId);
-        const opened = await this.repo.openWallet(userId);
+        const [exempt, opened, plan] = await Promise.all([
+            this.isExempt(userId), this.repo.openWallet(userId), this.repo.currentPlan(userId),
+        ]);
         if (opened.created && cfg.welcomeUsd > 0) {
             await this.repo.addLedger({ user_id: userId, kind: "welcome", amount_usd: cfg.welcomeUsd });
         }
-        let totals = await this.repo.ledgerTotals(userId);
-        if (totals.paid && !exempt && this.config.enforce && await this.chargeMonthlyFee(userId, cfg)) {
-            totals = await this.repo.ledgerTotals(userId);
-        }
-        const usageUsd = await this.usageUsd(userId, opened.startedAt, cfg);
-        const balanceUsd = roundUsd(totals.credit_usd - usageUsd);
+        const [totals, usageUsd] = await Promise.all([this.repo.ledgerTotals(userId), this.usageUsd(userId, opened.startedAt, cfg)]);
         const status: WalletStatus = {
-            balanceUsd, creditUsd: totals.credit_usd, usageUsd, paid: totals.paid, exempt,
-            allowed: exempt || balanceUsd > 0, startedAt: opened.startedAt,
+            planActive: !!plan, balanceUsd: roundUsd(totals.credit_usd - usageUsd), creditUsd: totals.credit_usd,
+            usageUsd, paid: totals.paid, exempt, startedAt: opened.startedAt,
         };
         this.cache.set(userId, { status, at: Date.now() });
         return status;
@@ -114,50 +113,50 @@ export class BillingService {
 
     // Gate used before every model call, and between the calls of a long
     // reply (pendingUsd: model cost of that reply so far, not yet saved).
-    // Returns a message when blocked.
-    async checkAllowed(userId: string, pendingUsd = 0): Promise<string | null> {
+    // Everyone needs the plan; credit is only needed for app models (a
+    // user's own API key isn't charged). Returns a message when blocked.
+    async checkAllowed(userId: string, pendingUsd = 0, opts: { byok?: boolean } = {}): Promise<string | null> {
         if (!this.config.enforce) return null;
         const w = await this.wallet(userId);
         if (w.exempt) return null;
+        if (!w.planActive) {
+            return `Start your Gluon plan (${usd(this.prices().planUsd)} a month) to keep chatting — it's on the Plan & credit page.`;
+        }
+        if (opts.byok) return null;
         const pending = Math.max(0, pendingUsd) * (1 + this.prices().markupPct / 100);
         if (w.balanceUsd - pending > 0) return null;
-        const fee = this.prices().platformFeeUsd;
-        if (!w.paid) {
-            return `Add credit to start using Owl Bot — it's ${usd(fee)} a month plus what you use. ` +
-                `Or pick a model on your own API key (not charged).`;
-        }
-        const left = roundUsd(w.balanceUsd - pending);
-        return `You're out of credit (balance ${left < 0 ? "−" : ""}${usd(left)}). ` +
-            `Add credit on the Credits page to keep going, or pick a model on your own API key (not charged).`;
+        return `You're out of credit. Add credit on the Plan & credit page to keep going, or pick a model on your own API key.`;
     }
 
-    // ── what the Credits page shows ──
+    // ── what the Plan & credit page shows ──
     async overview(userId: string, email?: string | null) {
         await this.repo.touchAccount(userId, email);
+        await this.repo.expireUnpaidPlans(userId);
         const cfg = this.prices();
         const w = await this.wallet(userId, true);
-        const period = feePeriod();
         const since = new Date(Math.max(monthStart().getTime(), w.startedAt.getTime()));
-        const [monthUsage, ledger] = await Promise.all([this.usageUsd(userId, since, cfg), this.repo.ledger(userId, 25)]);
+        const [monthUsage, ledger, plan, lastPaid] = await Promise.all([
+            this.usageUsd(userId, since, cfg), this.repo.ledger(userId, 25), this.repo.currentPlan(userId), this.repo.lastPlanPayment(userId),
+        ]);
         const thisMonth = ledger.filter((r) => new Date(r.created_at) >= monthStart());
-        const feePaid = ledger.some((r) => r.kind === "platform_fee" && r.period === period);
         return {
             paymentsEnabled: this.paymentsEnabled,
             enforced: this.config.enforce,
             keyId: this.paymentsEnabled ? this.config.keyId : null, // public key for Razorpay Checkout
             exempt: w.exempt,
+            plan: {
+                priceUsd: cfg.planUsd,
+                amount: chargeFor(cfg.planUsd, cfg),
+                currency: cfg.currency,
+                available: this.paymentsEnabled && !!cfg.razorpayPlanId,
+                ...this.planState(plan),
+                lastPaidAt: lastPaid?.created_at ?? null,
+            },
             balanceUsd: w.balanceUsd,
             low: !w.exempt && w.balanceUsd < cfg.lowBalanceUsd,
-            platformFee: {
-                usd: cfg.platformFeeUsd,
-                // paid: taken for this month · next: will be taken with the first top-up · off: not charged here
-                status: w.exempt || !this.config.enforce || cfg.platformFeeUsd === 0 ? "off" : feePaid ? "paid" : "next",
-                nextChargeAt: nextMonthStart(),
-            },
             markupPct: cfg.markupPct,
             thisMonth: {
                 usageUsd: roundUsd(monthUsage),
-                feeUsd: roundUsd(-thisMonth.filter((r) => r.kind === "platform_fee").reduce((s, r) => s + r.amount_usd, 0)),
                 addedUsd: roundUsd(thisMonth.filter((r) => r.kind === "topup" || r.kind === "welcome").reduce((s, r) => s + r.amount_usd, 0)),
             },
             packs: cfg.packsUsd.map((p) => ({ usd: p, amount: chargeFor(p, cfg), currency: cfg.currency })),
@@ -165,8 +164,73 @@ export class BillingService {
         };
     }
 
-    // ── top-up checkout ──
-    // Creates a Razorpay order for one of the packs; the web app opens Checkout with it.
+    // active: renews on renewsAt · ending: cancelled, works until endsAt ·
+    // retrying: a renewal failed and Razorpay is retrying (still works) · none
+    private planState(sub: SubscriptionRow | null) {
+        if (!sub) return { status: "none" as const, renewsAt: null, endsAt: null };
+        if (sub.cancel_at_cycle_end || sub.status === "cancelled" || sub.status === "completed") {
+            return { status: "ending" as const, renewsAt: null, endsAt: sub.current_end };
+        }
+        return { status: sub.status === "pending" ? "retrying" as const : "active" as const, renewsAt: sub.current_end, endsAt: null };
+    }
+
+    // ── the plan (Razorpay subscription) ──
+    // Creates the subscription; the web app then opens Checkout with it.
+    async startPlan(userId: string, email: string | null | undefined) {
+        const razorpay = this.requireRazorpay();
+        const cfg = this.prices();
+        if (!cfg.razorpayPlanId) throw new AgentError("The monthly plan isn't set up on this server yet (RAZORPAY_PLAN_ID).", 503);
+        await this.repo.touchAccount(userId, email);
+        const current = await this.repo.currentPlan(userId);
+        if (current && !current.cancel_at_cycle_end && current.status !== "cancelled") {
+            throw new AgentError("Your plan is already active.", 409);
+        }
+        const created = await razorpay.subscriptions.create({
+            plan_id: cfg.razorpayPlanId, total_count: PLAN_RENEWALS, quantity: 1, customer_notify: 1,
+            notes: { user_id: userId, plan: "platform" },
+        });
+        await this.repo.insertPlanSubscription({ id: created.id, user_id: userId, razorpay_plan_id: cfg.razorpayPlanId, status: created.status ?? "created" });
+        return { subscriptionId: created.id as string, keyId: this.config.keyId, priceUsd: cfg.planUsd };
+    }
+
+    // Checkout's success callback for the plan. The signature proves the
+    // payment came from Razorpay for this subscription.
+    async verifyPlan(userId: string, body: any) {
+        const paymentId = String(body?.razorpay_payment_id ?? "");
+        const subscriptionId = String(body?.razorpay_subscription_id ?? "");
+        const signature = String(body?.razorpay_signature ?? "");
+        if (!paymentId || !subscriptionId || !signature) throw new AgentError("Missing payment details");
+        const sub = await this.repo.getPlanSubscription(subscriptionId);
+        if (!sub || sub.user_id !== userId) throw new AgentError("Plan not found", 404);
+        if (!safeEqual(hmac(this.config.keySecret, `${paymentId}|${subscriptionId}`), signature)) {
+            throw new AgentError("Payment verification failed", 400);
+        }
+        const remote = await this.requireRazorpay().subscriptions.fetch(subscriptionId).catch(() => null);
+        await this.repo.updatePlanSubscription(subscriptionId, {
+            status: remote?.status ?? "authenticated",
+            current_start: toDate(remote?.current_start),
+            current_end: toDate(remote?.current_end),
+        });
+        const cfg = this.prices();
+        await this.repo.recordPayment({ payment_id: paymentId, user_id: userId, subscription_id: subscriptionId, kind: "platform",
+            amount: chargeFor(cfg.planUsd, cfg), currency: cfg.currency, status: "captured" });
+        this.cache.delete(userId);
+        return this.overview(userId);
+    }
+
+    // Stops renewal; the plan keeps working until the end of the month already paid.
+    async cancelPlan(userId: string) {
+        const sub = await this.repo.currentPlan(userId);
+        if (!sub) throw new AgentError("You don't have an active plan");
+        if (!sub.cancel_at_cycle_end) {
+            const remote = await this.requireRazorpay().subscriptions.cancel(sub.id, true);
+            await this.repo.updatePlanSubscription(sub.id, { cancel_at_cycle_end: true, status: remote?.status ?? undefined });
+        }
+        this.cache.delete(userId);
+        return this.overview(userId);
+    }
+
+    // ── credit top-ups (Razorpay Orders) ──
     async startTopup(userId: string, email: string | null | undefined, usdRaw: unknown) {
         const razorpay = this.requireRazorpay();
         const cfg = this.prices();
@@ -183,8 +247,7 @@ export class BillingService {
         return { orderId: order.id as string, keyId: this.config.keyId, amount, currency: cfg.currency, usd: amountUsd };
     }
 
-    // Checkout's success callback. The signature proves Razorpay took this
-    // payment for this order; the webhook confirms it again later.
+    // Checkout's success callback for a top-up.
     async verifyTopup(userId: string, body: any) {
         const orderId = String(body?.razorpay_order_id ?? "");
         const paymentId = String(body?.razorpay_payment_id ?? "");
@@ -209,15 +272,18 @@ export class BillingService {
         const event = JSON.parse(raw.toString("utf8"));
         const p = event.payload?.payment?.entity;
         const refund = event.payload?.refund?.entity;
-        const id = eventId || `${event.event}:${event.created_at}:${refund?.id ?? p?.id ?? ""}`;
+        const sub = event.payload?.subscription?.entity;
+        const id = eventId || `${event.event}:${event.created_at}:${refund?.id ?? p?.id ?? sub?.id ?? ""}`;
         if (!(await this.repo.claimEvent(id, String(event.event ?? "unknown")))) return { handled: false, reason: "duplicate" };
 
         try {
-            switch (event.event) {
+            const type = String(event.event ?? "");
+            if (type.startsWith("subscription.")) return await this.onPlanEvent(type, sub, p);
+            switch (type) {
                 case "payment.captured":
                 case "order.paid": {
                     const order = await this.repo.getOrder(String(p?.order_id ?? event.payload?.order?.entity?.id ?? ""));
-                    if (!order) return { handled: false, reason: "unknown order" };
+                    if (!order) return { handled: false, reason: "unknown order" }; // e.g. a plan payment (handled by subscription.charged)
                     if (Number(p?.amount) < order.amount || String(p?.currency ?? order.currency) !== order.currency) {
                         console.error(`[billing] payment ${p?.id} doesn't match order ${order.id}; not credited`);
                         return { handled: false, reason: "amount mismatch" };
@@ -248,26 +314,38 @@ export class BillingService {
         }
     }
 
+    // subscription.activated / charged / pending / halted / cancelled / completed …
+    private async onPlanEvent(type: string, s: any, p: any): Promise<{ handled: boolean; reason?: string }> {
+        if (!s?.id) return { handled: false, reason: "no subscription" };
+        let row = await this.repo.getPlanSubscription(String(s.id));
+        // Created outside this app (e.g. the dashboard): adopt it if it names the user.
+        if (!row && s.notes?.user_id && s.plan_id === this.prices().razorpayPlanId) {
+            await this.repo.insertPlanSubscription({ id: s.id, user_id: String(s.notes.user_id), razorpay_plan_id: s.plan_id, status: s.status });
+            row = await this.repo.getPlanSubscription(String(s.id));
+        }
+        if (!row) return { handled: false, reason: "unknown subscription" };
+        await this.repo.updatePlanSubscription(row.id, {
+            status: s.status,
+            current_start: toDate(s.current_start),
+            current_end: toDate(s.current_end),
+            ...(type === "subscription.cancelled" ? { cancel_at_cycle_end: true } : {}),
+        });
+        if (p?.id) {
+            await this.repo.recordPayment({ payment_id: String(p.id), user_id: row.user_id, subscription_id: row.id, kind: "platform",
+                amount: Number(p.amount ?? 0), currency: String(p.currency ?? "INR"), status: String(p.status ?? "captured") });
+        }
+        this.cache.delete(row.user_id);
+        return { handled: true };
+    }
+
     // Adds an order's credit once, however many times the payment is confirmed.
     private async credit(order: OrderRow, paymentId: string): Promise<void> {
         const added = await this.repo.addLedger({ user_id: order.user_id, kind: "topup", amount_usd: order.credit_usd, payment_id: paymentId });
         if (added) {
             await this.repo.markOrder(order.id, "paid", paymentId);
-            await this.repo.recordPayment({ payment_id: paymentId, user_id: order.user_id, amount: order.amount, currency: order.currency, status: "captured" });
+            await this.repo.recordPayment({ payment_id: paymentId, user_id: order.user_id, kind: "credit", amount: order.amount, currency: order.currency, status: "captured" });
         }
         this.cache.delete(order.user_id);
-        await this.wallet(order.user_id, true); // takes this month's fee if it's the first top-up
-    }
-
-    // The platform fee for this calendar month, once. true if charged just now.
-    private async chargeMonthlyFee(userId: string, cfg: BillingConfig): Promise<boolean> {
-        if (cfg.platformFeeUsd <= 0) return false;
-        const period = feePeriod();
-        const key = `${userId}:${period}`;
-        if (this.feeCharged.has(key)) return false;
-        const charged = await this.repo.addLedger({ user_id: userId, kind: "platform_fee", amount_usd: -cfg.platformFeeUsd, period });
-        this.feeCharged.add(key);
-        return charged;
     }
 
     // What usage since `since` costs the user: stored cost (or today's price

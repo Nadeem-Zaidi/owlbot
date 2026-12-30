@@ -1,6 +1,6 @@
 import { PendingAnswers } from "../../infra/pending_answers";
 
-// Commands an agent wants to run on the user's own computer, through the Owl
+// Commands an agent wants to run on the user's own computer, through the Gluon
 // Bot desktop app. The server never runs them: the request goes to the chat
 // stream, the desktop app asks the user in a native dialog, runs it there and
 // posts the result back to /api/local-commands/:id, which settles the

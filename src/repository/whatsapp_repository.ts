@@ -22,7 +22,7 @@ export class WhatsAppRepository {
 
     // Issues a fresh single-use code, retiring the user's older unused ones.
     async createCode(userId: string, sessionId: string | null): Promise<{ code: string; expiresAt: Date }> {
-        const code = "OWL-" + Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
+        const code = "GLUON-" + Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
         return this.db.withTransaction(async () => {
             await this.db.query(
                 `DELETE FROM whatsapp_link_codes WHERE user_id = $1 AND used_at IS NULL`,

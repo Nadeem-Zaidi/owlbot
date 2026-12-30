@@ -91,9 +91,10 @@ describe("stopping a long reply when the credit runs out", () => {
             openWallet: async () => ({ startedAt: new Date(0), created: false }),
             ledgerTotals: async () => ({ credit_usd: 5, paid: true }),
             addLedger: async () => false, usageSince: async () => [],
+            currentPlan: async () => ({ id: "sub_1", status: "active" }),
         };
-        const svc = new BillingService(repo, { keyId: "", keySecret: "", webhookSecret: "", enforce: true, exemptEmails: [] }, { orders: { create: async () => ({}) } },
-            () => ({ platformFeeUsd: 0, packsUsd: [5], currency: "USD", usdInr: 86, markupPct: 25, welcomeUsd: 0, lowBalanceUsd: 1 }));
+        const svc = new BillingService(repo, { keyId: "", keySecret: "", webhookSecret: "", enforce: true, exemptEmails: [] }, { orders: { create: async () => ({}) }, subscriptions: {} as any },
+            () => ({ planUsd: 2, razorpayPlanId: null, packsUsd: [5], currency: "USD", usdInr: 86, markupPct: 25, welcomeUsd: 0, lowBalanceUsd: 1 }));
         assert.equal(await svc.checkAllowed("u1", 3.9), null);          // $4.875 of $5
         assert.match(String(await svc.checkAllowed("u1", 4)), /out of credit/); // $5.00
     });

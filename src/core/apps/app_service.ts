@@ -87,7 +87,7 @@ export class AppService {
             const run = await this.deps.studio.run(userId, target.target_id, input);
             return async () => ({ status: run.status, run_id: run.id });
         }
-        if (!input.trim()) throw new AppError("The app sent nothing — pass the user's input to owl.run(…)");
+        if (!input.trim()) throw new AppError("The app sent nothing — pass the user's input to gluon.run(…)");
         const agent = await this.deps.agentRepo.getAgent(target.target_id, userId);
         if (!agent) throw this.missing(target);
         const active = this.running.get(userId) ?? 0;

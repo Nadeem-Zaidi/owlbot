@@ -17,7 +17,7 @@ export type AppInput = AppTarget & { kind: AppKind; name: string; description: s
 export const MAX_APP_INPUT_CHARS = 50_000;   // same as Agent Studio and Workflows
 const MAX_CODE_CHARS = 300_000;
 
-// First path segments the web app uses itself (owlbot_frontend src/app/App.tsx:
+// First path segments the web app uses itself (gluon_frontend src/app/App.tsx:
 // add new pages here too), plus names worth keeping for later.
 const RESERVED = new Set([
     "admin", "agents", "apps", "billing", "chathome", "credits", "developer", "join", "local-knowledge", "models",
@@ -33,7 +33,7 @@ export function checkSlug(raw: unknown): string {
     if (!slug) throw new AppError("Choose an address for the app");
     if (slug.length < 2 || slug.length > 60) throw new AppError("The address must be 2–60 characters");
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) throw new AppError("The address can use letters, numbers and single dashes, like jira-stories");
-    if (RESERVED.has(slug)) throw new AppError(`/${slug} is used by Owl Bot itself — choose another address`);
+    if (RESERVED.has(slug)) throw new AppError(`/${slug} is used by Gluon itself — choose another address`);
     const prefix = RESERVED_PREFIXES.find((p) => slug.startsWith(p));
     if (prefix) throw new AppError(`The address can't start with "${prefix}" — choose another one`);
     return slug;

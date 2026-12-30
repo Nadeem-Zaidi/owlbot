@@ -873,7 +873,7 @@ export const migration_20261015100000: Migration = {
       paid_at        TIMESTAMPTZ
     )`,
     `CREATE INDEX IF NOT EXISTS idx_market_orders_user ON market_orders(user_id, created_at DESC)`,
-    // Developer API keys (sk-owl-…). Only a SHA-256 of the key is stored.
+    // Developer API keys (sk-gluon-…). Only a SHA-256 of the key is stored.
     `CREATE TABLE IF NOT EXISTS market_api_keys (
       id            UUID PRIMARY KEY,
       user_id       TEXT NOT NULL,
@@ -1317,7 +1317,7 @@ export const migration_20261226100000: Migration = {
     `ALTER TABLE native_agents ADD CONSTRAINT native_agents_provider_check CHECK (provider IN ('anthropic', 'openai', 'deepseek'))`,
     `ALTER TABLE user_settings DROP CONSTRAINT IF EXISTS user_settings_native_provider_check`,
     `ALTER TABLE user_settings ADD CONSTRAINT user_settings_native_provider_check CHECK (native_provider IN ('anthropic', 'openai', 'deepseek'))`,
-    // Imported: made in the provider's console; Owl Bot links to it and never changes or deletes it there.
+    // Imported: made in the provider's console; Gluon links to it and never changes or deletes it there.
     `ALTER TABLE native_agents ADD COLUMN IF NOT EXISTS imported BOOLEAN NOT NULL DEFAULT false`,
     `CREATE TABLE IF NOT EXISTS native_session_files (
       session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -1490,7 +1490,7 @@ export const migration_20261230100000: Migration = {
 
 export const migration_20261231100000: Migration = {
   version: "20261231100000",
-  description: "Remove the model marketplace; its developer API keys become api_keys (the SDK's sk-owl keys keep working)",
+  description: "Remove the model marketplace; its developer API keys become api_keys (the SDK's sk-gluon keys keep working)",
   up: [
     // Keep the keys (renamed); drop what only credits used.
     `DO $$ BEGIN

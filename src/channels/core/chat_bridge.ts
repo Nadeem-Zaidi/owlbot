@@ -42,7 +42,7 @@ export type ChatCommands = {
 };
 
 const PROVIDER_LABELS: Record<string, string> = { openai: "ChatGPT", anthropic: "Claude" };
-const LINK_CODE = /\bOWL-[A-HJ-NP-Z2-9]{6}\b/i;
+const LINK_CODE = /\bGLUON-[A-HJ-NP-Z2-9]{6}\b/i;
 const REPLY_TIMEOUT_MS = 4 * 60 * 1000;
 const NUDGE_INTERVAL_MS = 30 * 60 * 1000;
 const TYPING_REFRESH_MS = 4_500; // Telegram's indicator lasts ~5 s; WhatsApp's longer
@@ -89,7 +89,7 @@ export class ChatBridge {
 
     protected get help(): string {
         return [
-            "**Owl Bot** — ask me anything, or about your documents.",
+            "**Gluon** — ask me anything, or about your documents.",
             "",
             "/new — start a new chat",
             "/docs — list your knowledge base",
@@ -183,7 +183,7 @@ export class ChatBridge {
     private async handleLinkCode(chatId: string, code: string, senderName?: string): Promise<void> {
         const consumed = await this.deps.links.consumeCode(code);
         if (!consumed) {
-            return this.reply(chatId, `That code is invalid or has expired. Generate a new one in Owl Bot → **Connect ${this.adapter.label}**.`);
+            return this.reply(chatId, `That code is invalid or has expired. Generate a new one in Gluon → **Connect ${this.adapter.label}**.`);
         }
         const existing = await this.deps.links.getByChat(chatId);
         if (existing && existing.userId === consumed.userId) {
@@ -196,7 +196,7 @@ export class ChatBridge {
             const session = await this.deps.messageService.getSession(consumed.sessionId, consumed.userId);
             return this.reply(chatId, `✅ Linked. Continuing **${session.title || "your chat"}** here — send your next message.`);
         }
-        return this.reply(chatId, `✅ This ${this.adapter.id === "whatsapp" ? "number" : "chat"} is now linked to your Owl Bot account.\n\n${this.help}`);
+        return this.reply(chatId, `✅ This ${this.adapter.id === "whatsapp" ? "number" : "chat"} is now linked to your Gluon account.\n\n${this.help}`);
     }
 
     private async nudgeUnlinked(chatId: string): Promise<void> {
@@ -207,7 +207,7 @@ export class ChatBridge {
         const what = this.adapter.id === "whatsapp" ? "This number isn't" : "This chat isn't";
         await this.reply(
             chatId,
-            `👋 Hi! I'm Owl Bot. ${what} linked to an account yet.\n\nOpen Owl Bot on the web${web} → **Connect ${this.adapter.label}**, then send the code here.`
+            `👋 Hi! I'm Gluon. ${what} linked to an account yet.\n\nOpen Gluon on the web${web} → **Connect ${this.adapter.label}**, then send the code here.`
         );
     }
 
@@ -251,7 +251,7 @@ export class ChatBridge {
 
             case "/unlink":
                 await this.deps.links.unlinkChat(chatId);
-                return this.reply(chatId, `This ${this.adapter.id === "whatsapp" ? "number" : "chat"} has been unlinked. Connect it again any time from Owl Bot on the web.`);
+                return this.reply(chatId, `This ${this.adapter.id === "whatsapp" ? "number" : "chat"} has been unlinked. Connect it again any time from Gluon on the web.`);
 
             case "/flows":
                 if (this.deps.commands) return this.listFlows(link);
@@ -268,7 +268,7 @@ export class ChatBridge {
 
     private async listFlows(link: ChannelLink): Promise<void> {
         const list = await this.deps.commands!.list(link.userId);
-        if (!list.length) return this.reply(link.chatId, "You have no Agent Studio commands yet. In Owl Bot → **Agent Studio**, set a project's trigger to a chat command.");
+        if (!list.length) return this.reply(link.chatId, "You have no Agent Studio commands yet. In Gluon → **Agent Studio**, set a project's trigger to a chat command.");
         const lines = list.map((c) => `/${c.command} — ${c.name}`);
         return this.reply(link.chatId, `⚡ **Your commands**\n${lines.join("\n")}\n\nSend the command followed by your text, e.g. /${list[0].command} <your text>.`);
     }
@@ -281,7 +281,7 @@ export class ChatBridge {
             if (!started) return false;
             await this.reply(link.chatId, started.deliver
                 ? `▶️ Started **${started.name}**. I'll send the result here when it's done.`
-                : `▶️ Started **${started.name}**. See the result in Owl Bot → **Agent Studio**.`);
+                : `▶️ Started **${started.name}**. See the result in Gluon → **Agent Studio**.`);
         } catch (err) {
             await this.reply(link.chatId, `⚠️ Couldn't start /${command}: ${err instanceof Error ? err.message : "something went wrong"}`);
         }
@@ -335,7 +335,7 @@ export class ChatBridge {
     private async listAgents(link: ChannelLink): Promise<void> {
         if (!this.deps.agents) return this.reply(link.chatId, `I don't know that command.\n\n${this.help}`);
         const agents = (await this.deps.agents.list(link.userId)).slice(0, 20);
-        if (!agents.length) return this.reply(link.chatId, "You don't have any agents yet. Create one in Owl Bot on the web → **Agents**.");
+        if (!agents.length) return this.reply(link.chatId, "You don't have any agents yet. Create one in Gluon on the web → **Agents**.");
         this.lastAgents.set(link.chatId, agents.map((a) => a.id));
         const lines = agents.map((a, i) => `${i + 1}. ${a.icon ? `${a.icon} ` : ""}${a.name}`);
         return this.reply(link.chatId, `🤖 **Your agents**\n${lines.join("\n")}\n\nReply /agent <number> to start a chat with one. /new goes back to a normal chat.`);
@@ -455,7 +455,7 @@ export class ChatBridge {
                 await this.deps.adapter.sendFile(link.chatId, { ...file, caption: f.filename });
             } catch (err) {
                 console.warn(`[${this.adapter.id}-bridge] couldn't send ${f.filename}:`, err instanceof Error ? err.message : err);
-                await this.reply(link.chatId, `📎 **${f.filename}** is ready — download it from this chat in Owl Bot on the web.`);
+                await this.reply(link.chatId, `📎 **${f.filename}** is ready — download it from this chat in Gluon on the web.`);
             }
         }
     }

@@ -12,7 +12,7 @@ type TextPart = {
 
 // Message parts for "explain this document in detail": a visible request,
 // hidden guidance for the model, and the document itself. Same shape the web
-// app builds (owlbot_frontend chat_utils.ts), so a chat started on WhatsApp
+// app builds (gluon_frontend chat_utils.ts), so a chat started on WhatsApp
 // renders the same way on the web — the document shows as a card.
 export function buildExplainDocumentParts(doc: DocumentText): TextPart[] {
     const escapedName = doc.name.replace(/"/g, "'");

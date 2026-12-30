@@ -297,7 +297,7 @@ export class AutomationService {
     private async failed(w: WatcherRow, error: string) {
         const failCount = w.fail_count + 1;
         const pause = failCount >= PAUSE_AFTER_FAILURES;
-        if (pause) await this.deliver(w.user_id, "watcher", w.id, w.name, `Paused after ${failCount} failed checks: ${error}`, `⚠️ Stopped watching **${w.name}** after ${failCount} failed checks: ${error}\nResume it in Owl Bot → Reminders & alerts.`);
+        if (pause) await this.deliver(w.user_id, "watcher", w.id, w.name, `Paused after ${failCount} failed checks: ${error}`, `⚠️ Stopped watching **${w.name}** after ${failCount} failed checks: ${error}\nResume it in Gluon → Reminders & alerts.`);
         await this.deps.repo.saveCheck(w.id, { hash: null, text: null, match: w.last_match, result: `Check failed: ${error}`, alerted: false, error, failCount, pause });
     }
 }

@@ -1,10 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { ApiKeyRow } from "../../repository/api_key_repository";
 
-// Developer API keys for the Owl Bot SDK and owlbot-code (Developer API page).
+// Developer API keys for the Gluon SDK and gluon-code (Developer API page).
 // A key acts as its owner: models, agents and billing are the same as in the app.
 
-export const KEY_PREFIX = "sk-owl-v1-";
+export const KEY_PREFIX = "sk-gluon-v1-";
 const MAX_KEYS = Number(process.env.API_KEYS_PER_USER ?? 20);
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -66,7 +66,9 @@ export class ApiKeyService {
 
     // The key for an Authorization header value, or null.
     async authenticate(token: string): Promise<ApiKeyRow | null> {
-        if (!token.startsWith(KEY_PREFIX) || token.length > 100) return null;
+        // Any "sk-<name>-v1-" key: keys made before the app was renamed keep
+        // working. The hash lookup is what decides.
+        if (!/^sk-[a-z]+-v1-/.test(token) || token.length > 100) return null;
         return this.repo.byHash(sha256(token));
     }
 

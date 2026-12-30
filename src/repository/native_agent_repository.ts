@@ -27,7 +27,7 @@ export interface NativeAgentRow {
     browser: boolean;          // OpenAI computer use (hosted browser)
     mcp_servers: NativeMcpServer[];
     // Made in the provider's console and linked here: never changed or
-    // deleted on the provider's side by Owl Bot.
+    // deleted on the provider's side by Gluon.
     imported: boolean;
     // The user's own API key (user_llm_keys.id) the agent runs on; null = the
     // server's provider account. A removed key is an error, never a switch

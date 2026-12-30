@@ -33,7 +33,7 @@ export class ChannelLinkRepository implements ChannelLinkStore {
 
     // A fresh single-use code, retiring the user's older unused ones.
     async createCode(userId: string, sessionId: string | null): Promise<{ code: string; expiresAt: Date }> {
-        const code = "OWL-" + Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
+        const code = "GLUON-" + Array.from({ length: 6 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
         return this.db.withTransaction(async () => {
             await this.db.query(`DELETE FROM channel_link_codes WHERE channel = $1 AND user_id = $2 AND used_at IS NULL`, [this.channel, userId]);
             const { rows } = await this.db.query<{ expires_at: Date }>(

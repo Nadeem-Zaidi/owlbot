@@ -1,4 +1,4 @@
-// owlbot-code: the coding tools (in a temp folder), caller tools through
+// gluon-code: the coding tools (in a temp folder), caller tools through
 // /api/sdk (real router, broker, tool runner and SDK; a fake model), and the
 // CLI's arguments.
 import { after, before, describe, it } from "node:test";
@@ -11,7 +11,7 @@ import type { AddressInfo } from "node:net";
 import { codingTools, globToRegExp, inside, type Approval } from "../../sdk/typescript/src/code/tools";
 import { changeSummary } from "../../sdk/typescript/src/code/diff";
 import { parseArgs } from "../../sdk/typescript/src/code/cli";
-import { Owl } from "../../sdk/typescript/src/index";
+import { Gluon } from "../../sdk/typescript/src/index";
 import { createSdkRouter, parseLimits } from "../../src/routes/sdk_routes";
 import { DEFAULT_ALLOW, Permissions, patternToRegExp } from "../../sdk/typescript/src/code/permissions";
 import { ClientToolBroker, parseClientTools } from "../../src/core/client_tools/client_tools";
@@ -25,7 +25,7 @@ describe("coding tools", () => {
     let tools: ReturnType<typeof codingTools>;
 
     before(async () => {
-        root = await mkdtemp(path.join(os.tmpdir(), "owl-code-"));
+        root = await mkdtemp(path.join(os.tmpdir(), "gluon-code-"));
         await mkdir(path.join(root, "src"));
         await mkdir(path.join(root, "node_modules", "dep"), { recursive: true });
         await writeFile(path.join(root, "src", "app.ts"), "export const a = 1;\nexport const b = 2;\nexport const a2 = 1;\n");
@@ -88,14 +88,14 @@ describe("coding tools", () => {
 
 describe("caller tools through /api/sdk", () => {
     let server: ReturnType<express.Express["listen"]>;
-    let owl: Owl;
+    let gluon: Gluon;
     const broker = new ClientToolBroker();
     let seenTools: string[] = [];
 
     before(async () => {
         const app = express();
         app.use("/api/sdk", createSdkRouter({
-            authenticate: async (t) => (t === "sk-owl-v1-test" ? { id: "key-1", user_id: "u1", disabled: false } : null),
+            authenticate: async (t) => (t === "sk-gluon-v1-test" ? { id: "key-1", user_id: "u1", disabled: false } : null),
             messages: { createSession: async () => ({ id: "conv-1" }) },
             models: { listFor: async () => ({ providers: [{ id: "openai", label: "ChatGPT", byok: false, defaultModel: "gpt", models: [{ id: "gpt" }] }], defaultProvider: "openai", defaultProblem: null }) },
             agents: { list: async () => [] },
@@ -119,13 +119,13 @@ describe("caller tools through /api/sdk", () => {
         }));
         server = app.listen(0);
         await new Promise((r) => server.once("listening", r));
-        owl = new Owl({ apiKey: "sk-owl-v1-test", baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+        gluon = new Gluon({ apiKey: "sk-gluon-v1-test", baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
     });
     after(() => server.close());
 
     it("runs the caller's tools on the caller's side and feeds the results back", async () => {
         const calls: string[] = [];
-        const r = await owl.call({
+        const r = await gluon.call({
             input: "Read a.txt",
             tools: {
                 read_file: {
@@ -148,22 +148,22 @@ describe("caller tools through /api/sdk", () => {
 
     it("streams tool_call events", async () => {
         const types: string[] = [];
-        for await (const e of owl.stream({ input: "x", tools: { read_file: { description: "", run: () => "ok" } } })) types.push(e.type);
+        for await (const e of gluon.stream({ input: "x", tools: { read_file: { description: "", run: () => "ok" } } })) types.push(e.type);
         assert.deepEqual(types.filter((t) => t === "tool_call"), ["tool_call", "tool_call"]);
         assert.equal(types.at(-1), "done");
     });
 
     it("refuses bad tools, provider agents and stale answers", async () => {
-        await assert.rejects(owl.call({ input: "x", tools: { "bad name": { description: "", run: () => 1 } } }), /Tool names/);
-        await assert.rejects(owl.agents.run({ agent: "na-1", input: "x", tools: { t: { description: "", run: () => 1 } } }), /Provider agents can't use your own tools/);
-        const res = await fetch(`${(owl as any).options.baseUrl}/api/sdk/tool-results/nope`, { method: "POST", headers: { Authorization: "Bearer sk-owl-v1-test", "Content-Type": "application/json" }, body: JSON.stringify({ output: 1 }) });
+        await assert.rejects(gluon.call({ input: "x", tools: { "bad name": { description: "", run: () => 1 } } }), /Tool names/);
+        await assert.rejects(gluon.agents.run({ agent: "na-1", input: "x", tools: { t: { description: "", run: () => 1 } } }), /Provider agents can't use your own tools/);
+        const res = await fetch(`${(gluon as any).options.baseUrl}/api/sdk/tool-results/nope`, { method: "POST", headers: { Authorization: "Bearer sk-gluon-v1-test", "Content-Type": "application/json" }, body: JSON.stringify({ output: 1 }) });
         assert.equal(res.status, 404);
         assert.throws(() => parseClientTools([{ name: "a", parameters: { type: "string" } }]), /JSON Schema object/);
         assert.throws(() => parseClientTools([{ name: "a" }, { name: "a" }]), /Two tools/);
     });
 });
 
-describe("owlbot-code arguments", () => {
+describe("gluon-code arguments", () => {
     it("parses options and the prompt", () => {
         const a = parseArgs(["-m", "gpt-5.1", "--auto-edit", "fix", "the", "tests"]);
         assert.ok(a !== "help");
@@ -176,7 +176,7 @@ describe("owlbot-code arguments", () => {
     });
 });
 
-describe("owlbot-code permissions, plan and limits", () => {
+describe("gluon-code permissions, plan and limits", () => {
     it("allows simple commands by rule, asks for chains, denies by any part", async () => {
         const p = new Permissions(["npm test", "npm run *", "git status"], ["git push*", "rm *"], false);
         assert.equal(p.decide("npm test").decision, "allow");
@@ -194,13 +194,13 @@ describe("owlbot-code permissions, plan and limits", () => {
     });
 
     it("loads settings files and remembers 'always allow'", async () => {
-        const home = await mkdtemp(path.join(os.tmpdir(), "owl-home-"));
-        const root = await mkdtemp(path.join(os.tmpdir(), "owl-proj-"));
+        const home = await mkdtemp(path.join(os.tmpdir(), "gluon-home-"));
+        const root = await mkdtemp(path.join(os.tmpdir(), "gluon-proj-"));
         try {
-            await mkdir(path.join(home, ".owlbot"));
-            await writeFile(path.join(home, ".owlbot", "settings.json"), JSON.stringify({ allow: ["npm test"], deny: ["git push*"] }));
-            await mkdir(path.join(root, ".owlbot"));
-            await writeFile(path.join(root, ".owlbot", "settings.json"), JSON.stringify({ allow: ["make"], autoEdit: true, other: 1 }));
+            await mkdir(path.join(home, ".gluon"));
+            await writeFile(path.join(home, ".gluon", "settings.json"), JSON.stringify({ allow: ["npm test"], deny: ["git push*"] }));
+            await mkdir(path.join(root, ".gluon"));
+            await writeFile(path.join(root, ".gluon", "settings.json"), JSON.stringify({ allow: ["make"], autoEdit: true, other: 1 }));
             const p = await Permissions.load(root, home);
             assert.deepEqual(p.allow, [...DEFAULT_ALLOW, "npm test", "make"]);
             assert.equal(p.autoEdit, true);
@@ -209,10 +209,10 @@ describe("owlbot-code permissions, plan and limits", () => {
             assert.equal(p.canRemember("a && b"), false);
             await p.remember("npx tsc --noEmit");
             assert.equal(p.decide("npx tsc --noEmit").decision, "allow");
-            const saved = JSON.parse(await readFile(path.join(root, ".owlbot", "settings.json"), "utf8"));
+            const saved = JSON.parse(await readFile(path.join(root, ".gluon", "settings.json"), "utf8"));
             assert.deepEqual(saved, { allow: ["make", "npx tsc --noEmit"], autoEdit: true, other: 1 });
 
-            await writeFile(path.join(root, ".owlbot", "settings.json"), "{ broken");
+            await writeFile(path.join(root, ".gluon", "settings.json"), "{ broken");
             await assert.rejects(Permissions.load(root, home), /isn't valid JSON/);
         } finally {
             await rm(home, { recursive: true, force: true });
@@ -221,7 +221,7 @@ describe("owlbot-code permissions, plan and limits", () => {
     });
 
     it("runs allowed commands without asking and never runs denied ones, even with --yes", async () => {
-        const root = await mkdtemp(path.join(os.tmpdir(), "owl-run-"));
+        const root = await mkdtemp(path.join(os.tmpdir(), "gluon-run-"));
         try {
             let asked = 0;
             const permissions = new Permissions(["node -e *"], ["node -e \"process.exit(3)\""], false);
@@ -265,7 +265,7 @@ describe("owlbot-code permissions, plan and limits", () => {
         const srv = app.listen(0);
         await new Promise((r) => srv.once("listening", r));
         try {
-            const o = new Owl({ apiKey: "k", baseUrl: `http://127.0.0.1:${(srv.address() as AddressInfo).port}` });
+            const o = new Gluon({ apiKey: "k", baseUrl: `http://127.0.0.1:${(srv.address() as AddressInfo).port}` });
             await o.call({ input: "x", limits: { maxRounds: 120, maxMinutes: 30 } });
             assert.deepEqual(seen, { maxRounds: 120, maxMinutes: 30 });
             await o.call({ input: "x" });

@@ -140,8 +140,8 @@ export class PortableService {
             throw new PortableError("The file is too large (max 2 MB)");
         }
         const f = raw as any;
-        if (f?.format !== EXPORT_FORMAT) throw new PortableError("This isn't an Owl Bot export file");
-        if (typeof f.version !== "number" || f.version > EXPORT_VERSION) throw new PortableError("This file comes from a newer version of Owl Bot — update the app to import it");
+        if (f?.format !== EXPORT_FORMAT) throw new PortableError("This isn't an Gluon export file");
+        if (typeof f.version !== "number" || f.version > EXPORT_VERSION) throw new PortableError("This file comes from a newer version of Gluon — update the app to import it");
         const agents = arr(f.agents, MAX_AGENTS + 1);
         const projects = arr(f.projects, MAX_PROJECTS + 1);
         if (agents.length > MAX_AGENTS) throw new PortableError(`A file can hold at most ${MAX_AGENTS} agents`);

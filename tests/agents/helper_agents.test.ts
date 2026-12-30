@@ -33,11 +33,11 @@ describe("helper agents", () => {
 
     it("returns the helper's answer and deletes its throwaway chat", async () => {
         const t = team({
-            Lead: () => ({ tools: [{ name: "ask_writer", args: { task: "Write a haiku", context: "about owls" } }], after: (r) => `Lead got: ${r[0].value.answer}` }),
+            Lead: () => ({ tools: [{ name: "ask_writer", args: { task: "Write a haiku", context: "about gluons" } }], after: (r) => `Lead got: ${r[0].value.answer}` }),
             Writer: (ctx) => ({ text: `haiku for: ${ctx.prompt.replace(/\n/g, " ")}` }),
         });
         const r = await t.run("lead");
-        assert.equal(r.text, "Lead got: haiku for: Write a haiku  --- Context: about owls");
+        assert.equal(r.text, "Lead got: haiku for: Write a haiku  --- Context: about gluons");
         assert.equal(t.sessions.created.length, 1);
         assert.equal(t.sessions.deleted.length, 1, "helper chat cleaned up");
     });

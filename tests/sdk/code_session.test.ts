@@ -1,4 +1,4 @@
-// owlbot-code's shared core (CodeSession): modes, "always" answers, deny
+// gluon-code's shared core (CodeSession): modes, "always" answers, deny
 // rules, the write hook and read-only sessions. No server: the tools are
 // called directly, the way the model's tool calls reach them.
 import { after, before, describe, it } from "node:test";
@@ -6,15 +6,15 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Owl } from "../../sdk/typescript/src/index";
-import { CodeSession, type Answer, type SessionNotice } from "../../sdk/typescript/src/code/session";
+import { Gluon } from "../../sdk/typescript/src/index";
+import { CodeSession, withPrefix, type Answer, type SessionNotice } from "../../sdk/typescript/src/code/session";
 import { Permissions } from "../../sdk/typescript/src/code/permissions";
 import type { Approval } from "../../sdk/typescript/src/code/tools";
 
 describe("CodeSession", () => {
     let root: string;
     before(async () => {
-        root = await mkdtemp(path.join(os.tmpdir(), "owl-session-"));
+        root = await mkdtemp(path.join(os.tmpdir(), "gluon-session-"));
     });
     after(async () => {
         await rm(root, { recursive: true, force: true });
@@ -25,9 +25,9 @@ describe("CodeSession", () => {
         const notices: SessionNotice[] = [];
         const answers = [...(o.answers ?? [])];
         const session = new CodeSession({
-            owl: new Owl({ apiKey: "sk-owl-test", baseUrl: "http://127.0.0.1:9" }),
+            gluon: new Gluon({ apiKey: "sk-gluon-test", baseUrl: "http://127.0.0.1:9" }),
             root,
-            permissions: new Permissions([], o.deny ?? [], false, path.join(root, ".owlbot", "settings.json")),
+            permissions: new Permissions([], o.deny ?? [], false, path.join(root, ".gluon", "settings.json")),
             ask: async (a) => { asked.push(a); return answers.shift() ?? "no"; },
             mode: o.mode,
             instructions: "test",
@@ -78,7 +78,7 @@ describe("CodeSession", () => {
         assert.equal(r.exit_code, 0);
         assert.equal(asked[0].canAlways, true);
         assert.equal(notices[0]?.type, "remembered");
-        const saved = JSON.parse(await readFile(path.join(root, ".owlbot", "settings.json"), "utf8"));
+        const saved = JSON.parse(await readFile(path.join(root, ".gluon", "settings.json"), "utf8"));
         assert.deepEqual(saved.allow, ["node --version"]);
     });
 
@@ -91,7 +91,7 @@ describe("CodeSession", () => {
 
     it("a read-only session has no edit tools; extra tools are added", () => {
         const session = new CodeSession({
-            owl: new Owl({ apiKey: "sk-owl-test" }),
+            gluon: new Gluon({ apiKey: "sk-gluon-test" }),
             root,
             permissions: new Permissions([], [], false),
             ask: async () => "no",
@@ -114,5 +114,12 @@ describe("CodeSession", () => {
         assert.equal(session.conversationId, "conv-1");
         session.reset();
         assert.equal(session.conversationId, undefined);
+    });
+
+    it("puts the project context in front of text or of a message with images", () => {
+        assert.equal(withPrefix("fix it", "ctx\n"), "ctx\nfix it");
+        const img = { type: "image" as const, data: "AAAA", media_type: "image/png" as const };
+        assert.deepEqual(withPrefix([{ type: "text", text: "what's this?" }, img], "ctx\n"), [{ type: "text", text: "ctx\nwhat's this?" }, img]);
+        assert.deepEqual(withPrefix([img], "ctx\n\n"), [{ type: "text", text: "ctx" }, img]);
     });
 });

@@ -102,7 +102,7 @@ describe("auto mode decisions", () => {
         const img = await router.route(text("Can you draw a logo for my bakery?"), { userId: "u", sessionId: "s" });
         assert.equal(img.tier, "standard");
         assert.equal(img.images, true);
-        const web = await router.route(text("search the web for owl facts"), { userId: "u", sessionId: "s" });
+        const web = await router.route(text("search the web for gluon facts"), { userId: "u", sessionId: "s" });
         assert.equal(web.tier, "research");
         assert.equal(web.webSearch, true);
         assert.equal(deepseek.summaries.length, 0);
@@ -210,7 +210,7 @@ describe("runtime", () => {
             messageService: { isSessionValid: async () => true } as any,
             providers: platform as any, defaultProvider: "deepseek" as any, router,
         });
-        const prepared: any = await runtime.prepare({ channel: "web", userId: "u", sessionId: "s", input: text("search the web for today's owl news") as any, provider: "auto", model: "auto", strictModel: true });
+        const prepared: any = await runtime.prepare({ channel: "web", userId: "u", sessionId: "s", input: text("search the web for today's gluon news") as any, provider: "auto", model: "auto", strictModel: true });
         assert.equal(prepared.target.kind, "chat");
         assert.equal(prepared.target.model, "claude-opus-5-5");
         const out = await collect(prepared.stream(new AbortController().signal));
@@ -247,9 +247,9 @@ describe("image generation", () => {
 
     it("saves the picture and charges its tokens to the user's credits", async () => {
         const { svc, rows, saved } = images();
-        const f = await svc.generate("u", "s", { prompt: "an owl reading a book at night" });
+        const f = await svc.generate("u", "s", { prompt: "an gluon reading a book at night" });
         assert.equal(f.id, "f1");
-        assert.match(saved[0].name, /^an owl reading a book at\.png$/);
+        assert.match(saved[0].name, /^an gluon reading a book at\.png$/);
         assert.equal(rows[0].kind, "image");
         assert.equal(rows[0].byok, false);
         assert.equal(rows[0].costUsd, (100 * 5 + 4000 * 40) / 1e6);

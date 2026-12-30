@@ -1,4 +1,4 @@
-# Builds the React app (from the "frontend" build context — the owlbot_frontend
+# Builds the React app (from the "frontend" build context — the gluon_frontend
 # repo) and serves it with Caddy, which also proxies the API and gets HTTPS
 # certificates automatically.
 

@@ -46,9 +46,9 @@ export class ChannelUnavailableError extends Error {
 const SNAPSHOT_EVERY_MS = 3_000;
 const SNAPSHOT_TTL_MS = 10_000;
 const RPC_TIMEOUT_MS = 10_000;
-const statusKey = (channel: string) => `owl:channel:${channel}:status`;
-const requestChannel = (channel: string) => `owl:rpc:${channel}`;
-const replyChannel = (origin: string) => `owl:rpc:reply:${origin}`;
+const statusKey = (channel: string) => `gluon:channel:${channel}:status`;
+const requestChannel = (channel: string) => `gluon:rpc:${channel}`;
+const replyChannel = (origin: string) => `gluon:rpc:reply:${origin}`;
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
@@ -171,7 +171,7 @@ export class ChannelControlHub {
             else p.resolve(msg.result);
             return;
         }
-        const channel = ch.startsWith("owl:rpc:") ? ch.slice("owl:rpc:".length) : null;
+        const channel = ch.startsWith("gluon:rpc:") ? ch.slice("gluon:rpc:".length) : null;
         const local = channel ? this.local(channel) : null;
         // Only the process actually running the channel answers.
         if (!local || typeof msg.id !== "string" || typeof msg.origin !== "string") return;

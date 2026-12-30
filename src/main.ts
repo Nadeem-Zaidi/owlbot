@@ -219,10 +219,10 @@ async function wa() {
     const usageRepo = new UsageRepository(db);
     // Subscriptions (Razorpay) and each plan's monthly allowance in credits (cost-based).
     const billing = new BillingService(new BillingRepository(db));
-    // Developer API keys (sk-owl-…) for the SDK and owlbot-code.
+    // Developer API keys (sk-gluon-…) for the SDK and gluon-code.
     const apiKeys = new ApiKeyService(new ApiKeyRepository(db));
-    UsageTrackingLLM.quotaGate = (userId, pendingUsd) => billing.checkAllowed(userId, pendingUsd);
-    console.log(`[billing] payments ${billing.paymentsEnabled ? "on" : "off (no Razorpay keys)"}; credit ${process.env.BILLING_ENABLED === "true" ? "enforced" : "not enforced (BILLING_ENABLED != true)"}`);
+    UsageTrackingLLM.quotaGate = (userId, pendingUsd, opts) => billing.checkAllowed(userId, pendingUsd, opts);
+    console.log(`[billing] payments ${billing.paymentsEnabled ? "on" : "off (no Razorpay keys)"}; plan & credit ${process.env.BILLING_ENABLED === "true" ? "enforced" : "not enforced (BILLING_ENABLED != true)"}`);
     for (const [id, llm] of providers) providers.set(id, new UsageTrackingLLM(llm, usageRepo));
     console.log(`[app] LLM providers: ${[...providers.keys()].join(", ")} (default: ${defaultProvider})`);
     // The server's providers plus each user's own API keys (BYOK).
@@ -572,7 +572,7 @@ async function wa() {
         { path: "/api/telegram", router: createTelegramRouter(chatMessageService, telegramLinks, telegramControl, settingsService) },
     ], [
         { path: "/api/billing/webhook", router: createBillingWebhookRouter(billing) },
-        // The Owl Bot SDK (sk-owl-… keys, not the app login): models and agents as the key's owner.
+        // The Gluon SDK (sk-gluon-… keys, not the app login): models and agents as the key's owner.
         { path: "/api/sdk", router: createSdkRouter({
             authenticate: (token) => apiKeys.authenticate(token),
             touchKey: (id) => apiKeys.touch(id),
@@ -593,9 +593,9 @@ async function wa() {
         { path: "/api/studio-hooks", router: createStudioHookRouter(studioService) },
     ]);
     gateway.setStatus(() => ({ activeRuns: runtime.activeRuns(), busySessions: runtime.lanes.activeSessions() }));
-    registerGauge("owl_active_turns", "Chat turns running in this process", () => runtime.activeRuns());
-    registerGauge("owl_busy_chats", "Chats with a turn running or queued in this process", () => runtime.lanes.activeSessions());
-    registerGauge("owl_channel_up", "1 when a messaging app is connected in this process", () => [
+    registerGauge("gluon_active_turns", "Chat turns running in this process", () => runtime.activeRuns());
+    registerGauge("gluon_busy_chats", "Chats with a turn running or queued in this process", () => runtime.lanes.activeSessions());
+    registerGauge("gluon_channel_up", "1 when a messaging app is connected in this process", () => [
         [{ channel: "whatsapp" }, whatsappManager.status().state === "connected" ? 1 : 0],
         [{ channel: "telegram" }, telegramManager.status().state === "connected" ? 1 : 0],
     ]);

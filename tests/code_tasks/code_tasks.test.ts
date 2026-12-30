@@ -13,7 +13,7 @@ const root = path.join(__dirname, "..", "..");
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
 let tmp: string;
-before(() => { tmp = mkdtempSync(path.join(os.tmpdir(), "owl-code-")); });
+before(() => { tmp = mkdtempSync(path.join(os.tmpdir(), "gluon-code-")); });
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 // A bare "GitHub" repository with one commit on main.
@@ -83,8 +83,8 @@ function setup(opts: { agent?: (tools: Map<string, any>) => Promise<string>; own
 }
 
 describe("coding tasks", () => {
-    it("uses the same tools as owlbot-code (run npm run sync:code-tools after changing the SDK)", () => {
-        for (const f of ["tools.ts", "diff.ts", "permissions.ts"]) {
+    it("uses the same tools as gluon-code (run npm run sync:code-tools after changing the SDK)", () => {
+        for (const f of ["tools.ts", "diff.ts", "permissions.ts", "processes.ts"]) {
             assert.equal(readFileSync(path.join(root, "src/core/code_tasks/shared", f), "utf8"), readFileSync(path.join(root, "sdk/typescript/src/code", f), "utf8"), `${f} is out of date`);
         }
     });
@@ -112,12 +112,12 @@ describe("coding tasks", () => {
 
         const task = db.tasks[0];
         assert.equal(task.status, "pr_open", task.error);
-        assert.equal(task.branch, "owlbot/task-1-add-csv-export-to-reports");
-        // The branch reached the "GitHub" repo with the agent's file and a commit by Owl Bot.
+        assert.equal(task.branch, "gluon/task-1-add-csv-export-to-reports");
+        // The branch reached the "GitHub" repo with the agent's file and a commit by Gluon.
         assert.equal(sh(bare, "show", `${task.branch}:src/export.ts`), "export const csv = true;");
-        assert.equal(sh(bare, "log", "-1", "--format=%an|%s", task.branch), "Owl Bot|Owl Bot: add CSV export to reports");
+        assert.equal(sh(bare, "log", "-1", "--format=%an|%s", task.branch), "Gluon|Gluon: add CSV export to reports");
         assert.equal(sh(bare, "rev-parse", "main"), sh(bare, "rev-parse", `${task.branch}~1`), "main is untouched");
-        assert.ok(calls.includes("pr me/demo owlbot/task-1-add-csv-export-to-reports->main"));
+        assert.ok(calls.includes("pr me/demo gluon/task-1-add-csv-export-to-reports->main"));
         assert.match(task.diff_stat, /src\/export\.ts/);
         assert.match(notes[0], /Task #1\*\* is ready for review: PR #7[\s\S]*Added CSV export[\s\S]*\/merge 1/);
         // The run: the coding channel, its own instructions and tools, the long limits.
@@ -158,10 +158,10 @@ describe("coding tasks", () => {
     });
 
     it("keeps the server's secrets out of task commands", () => {
-        process.env.OWL_TEST_SECRET = "s3cret";
+        process.env.GLUON_TEST_SECRET = "s3cret";
         const env = taskEnv("/tmp/home");
-        delete process.env.OWL_TEST_SECRET;
-        assert.equal(env.OWL_TEST_SECRET, undefined);
+        delete process.env.GLUON_TEST_SECRET;
+        assert.equal(env.GLUON_TEST_SECRET, undefined);
         assert.equal(env.AGENT_SECRETS_KEY, undefined);
         assert.equal(env.HOME, "/tmp/home");
         assert.equal(env.CI, "1");

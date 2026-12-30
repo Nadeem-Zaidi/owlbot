@@ -2,9 +2,9 @@
 // API key stays on this computer).
 
 export type Settings = {
-    serverUrl: string;   // the Owl Bot server (its /api/sdk)
-    appUrl: string;      // the Owl Bot web app, for "Open in Owl Bot"
-    apiKey: string;      // sk-owl-…
+    serverUrl: string;   // the Gluon server (its /api/sdk)
+    appUrl: string;      // the Gluon web app, for "Open in Gluon"
+    apiKey: string;      // sk-gluon-…
     target: string;      // "default" | "m:<provider>|<model>" | "a:<agent id>"
     folder: string;      // where Word documents go in the user's storage
 };
@@ -14,7 +14,7 @@ export const DEFAULTS: Settings = {
     appUrl: "http://localhost:5173",
     apiKey: "",
     target: "default",
-    folder: "Owl Bot",
+    folder: "Gluon",
 };
 
 export async function loadSettings(): Promise<Settings> {

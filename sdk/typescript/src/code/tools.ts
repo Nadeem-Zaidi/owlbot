@@ -1,15 +1,15 @@
-// Shared with the Owl Bot server (coding tasks from chat): this file, diff.ts
-// and permissions.ts are copied to src/core/code_tasks/shared by
+// Shared with the Gluon server (coding tasks from chat): this file, diff.ts,
+// permissions.ts and processes.ts are copied to src/core/code_tasks/shared by
 // `npm run sync:code-tools` and must only import Node's own modules.
 //
-// The tools owlbot-code gives the model: look around a project, read, search,
+// The tools gluon-code gives the model: look around a project, read, search,
 // edit and write files, and run commands — all inside one folder (the
 // project root) and, for edits and commands, only with the user's approval.
-import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { changeSummary } from "./diff";
 import type { Permissions } from "./permissions";
+import { killTree, shellLabel, spawnShell, type BackgroundProcesses, type ShellName } from "./processes";
 
 // A step of the model's plan for the task (update_plan).
 export type PlanStep = { step: string; status: "pending" | "in_progress" | "done" };
@@ -26,6 +26,8 @@ export type Approval = {
     file?: string;
     before?: string;
     after?: string;
+    // false: never offer "always" (e.g. text typed into a process).
+    remember?: false;
 };
 // true: go ahead. false: the user said no.
 export type Approver = (a: Approval) => Promise<boolean>;
@@ -138,7 +140,19 @@ export type ToolOptions = {
     // its own, so the change goes through it (undo, open tabs). `before` is
     // null for a new file.
     writeFile?: (file: string, content: string, before: string | null) => Promise<void>;
+    // The shell commands run in (default: cmd.exe on Windows, sh elsewhere).
+    shell?: ShellName;
+    // Background processes (start_process & co.); none when left out.
+    processes?: BackgroundProcesses;
+    // A command's output as it comes (for a UI that shows it live), by tool call id.
+    commandEvents?: {
+        start?(callId: string, command: string): void;
+        output?(callId: string, chunk: string): void;
+        end?(callId: string, result: CommandResult): void;
+    };
 };
+
+export type CommandResult = { exit_code: number | null; timed_out?: true; stdout: string; stderr: string };
 
 const writeToDisk = async (file: string, content: string) => {
     await fs.mkdir(path.dirname(file), { recursive: true });
@@ -348,7 +362,7 @@ export function codingTools(o: ToolOptions): CodingTools {
         },
 
         run_command: {
-            description: `Runs one shell command in the project folder (${process.platform === "win32" ? "Windows, cmd.exe" : `${process.platform}, sh`}) and returns its exit code and output: tests, builds, git, linters. The user approves each command. Don't start servers or watchers that never exit, and don't run destructive commands unless the user asked for exactly that.`,
+            description: `Runs one shell command in the project folder (${shellLabel(o.shell)}) and waits for it to finish, then returns its exit code and output: tests, builds, git, linters, docker. Each command starts in a fresh shell (a cd doesn't carry over; chain with &&) and gets no input (a command that asks a question fails). The user approves each command. ${o.processes ? "For servers, watchers and anything else that keeps running (npm run dev, docker compose up), use start_process instead." : "Don't start servers or watchers that never exit."} Don't run destructive commands unless the user asked for exactly that.`,
             parameters: {
                 type: "object",
                 properties: {
@@ -370,11 +384,18 @@ export function codingTools(o: ToolOptions): CodingTools {
                 }
                 const seconds = Math.min(1800, Math.max(5, Math.round(Number(a.timeout_seconds) || 300)));
                 activity(`$ ${command}`);
-                return runCommand(command, root, seconds * 1000, ctx.signal, o.env);
+                const ev = o.commandEvents;
+                ev?.start?.(ctx.callId, command);
+                const result = await runCommand(command, root, seconds * 1000, ctx.signal, o.env, { shell: o.shell, onOutput: ev?.output && ((d) => ev.output!(ctx.callId, d)) });
+                ev?.end?.(ctx.callId, result);
+                return result;
             },
         },
     };
-    if (o.commands === false) delete (tools as Partial<CodingTools>).run_command;
+    if (o.processes) Object.assign(tools, backgroundTools(o, o.processes, ask, activity));
+    if (o.commands === false) {
+        for (const name of ["run_command", ...BACKGROUND_TOOLS]) delete (tools as Partial<CodingTools>)[name];
+    }
     if (o.edits === false) {
         delete (tools as Partial<CodingTools>).edit_file;
         delete (tools as Partial<CodingTools>).write_file;
@@ -382,23 +403,24 @@ export function codingTools(o: ToolOptions): CodingTools {
     return tools;
 }
 
-export function runCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env): Promise<{ exit_code: number | null; timed_out?: true; stdout: string; stderr: string }> {
+export function runCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env, opts: { shell?: ShellName; onOutput?: (chunk: string) => void } = {}): Promise<CommandResult> {
     return new Promise((resolve) => {
-        const child = spawn(command, { cwd, shell: true, windowsHide: true, env: { ...env, CI: env.CI ?? "1", FORCE_COLOR: "0" } });
+        // No input: a command that asks a question gets end-of-input and fails instead of hanging.
+        const child = spawnShell(command, { cwd, env: { ...env, CI: env.CI ?? "1", FORCE_COLOR: "0" }, shell: opts.shell, stdin: "ignore" });
         let stdout = "";
         let stderr = "";
         let timedOut = false;
         const cap = 4 * MAX_OUTPUT;
-        child.stdout.on("data", (d) => { stdout = (stdout + d).slice(-cap); });
-        child.stderr.on("data", (d) => { stderr = (stderr + d).slice(-cap); });
-        const kill = () => {
-            if (process.platform === "win32" && child.pid) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-            else child.kill("SIGTERM");
-        };
+        child.stdout?.on("data", (d) => { stdout = (stdout + d).slice(-cap); opts.onOutput?.(String(d)); });
+        child.stderr?.on("data", (d) => { stderr = (stderr + d).slice(-cap); opts.onOutput?.(String(d)); });
+        const kill = () => killTree(child);
         const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
         const onAbort = () => kill();
         signal?.addEventListener("abort", onAbort, { once: true });
+        let finished = false;
         const done = (code: number | null) => {
+            if (finished) return;
+            finished = true;
             clearTimeout(timer);
             signal?.removeEventListener("abort", onAbort);
             resolve({ exit_code: code, ...(timedOut ? { timed_out: true as const } : {}), stdout: clip(stdout), stderr: clip(stderr) });
@@ -406,4 +428,126 @@ export function runCommand(command: string, cwd: string, timeoutMs: number, sign
         child.on("error", (err) => { stderr += String(err.message); done(null); });
         child.on("close", (code) => done(code));
     });
+}
+
+// The background tools: start a process that keeps running, read its output
+// (waiting for a line if needed), type into it, stop it, list them.
+export const BACKGROUND_TOOLS = ["start_process", "process_output", "process_input", "stop_process", "list_processes"];
+
+function backgroundTools(o: ToolOptions, procs: BackgroundProcesses, ask: (a: Approval) => Promise<boolean>, activity: (line: string) => void): CodingTools {
+    const { root } = o;
+    const pattern = (v: unknown): RegExp | null => {
+        if (typeof v !== "string" || !v.trim()) return null;
+        try { return new RegExp(v, "i"); } catch (err) { throw new ToolFailure(`wait_for isn't a valid regular expression: ${(err as Error).message}`); }
+    };
+    const seconds = (v: unknown, fallback: number) => Math.min(600, Math.max(0, Math.round(Number(v ?? fallback) || 0)));
+    const status = (p: { running: boolean; exitCode: number | null }) => (p.running ? "running" : `exited with code ${p.exitCode ?? "?"}`);
+    const report = (id: string, waited?: string) => {
+        const { info, output } = procs.read(id);
+        return { id: info.id, name: info.name, status: status(info), ...(waited ? { waited } : {}), output: clip(output, 20_000) || "(no new output)" };
+    };
+    const known = (id: unknown) => {
+        try { return procs.get(String(id ?? "").trim()) ?? null; } catch { return null; }
+    };
+
+    return {
+        start_process: {
+            description: `Starts a command that keeps running in the background, in the project folder (${shellLabel(o.shell)}): a dev server, a watcher, \`docker compose up\`, a database. Returns its id (p1, p2, …) and its first output. Pass wait_for (a regular expression, e.g. "listening on|ready") to wait until that shows up. Then use process_output to check on it, process_input to type into it and stop_process when you're done. The user approves it like run_command.`,
+            parameters: {
+                type: "object",
+                properties: {
+                    command: { type: "string", description: "The command line" },
+                    name: { type: "string", description: "A short name, e.g. \"dev server\"" },
+                    wait_for: { type: "string", description: "Wait until the output matches this regular expression" },
+                    wait_seconds: { type: "integer", description: "How long to wait, 0–600 (default: 60 with wait_for, else 3)" },
+                },
+                required: ["command"],
+            },
+            run: async (a, ctx) => {
+                const command = String(a.command ?? "").trim();
+                if (!command) throw new ToolFailure("command is empty.");
+                const re = pattern(a.wait_for);
+                const rule = o.permissions?.decide(command) ?? { decision: "ask" as const };
+                if (rule.decision === "deny") {
+                    activity(`✗ ${command} — blocked by the rule "${rule.rule}"`);
+                    throw new ToolFailure(`This command is blocked by the user's settings (rule "${rule.rule}"). Don't run it or a variant of it; find another way or ask the user.`);
+                }
+                if (rule.decision === "ask" && !(await ask({ kind: "command", title: `Start in the background in ${path.basename(root)}`, detail: command }))) {
+                    throw new ToolFailure("The user declined this command. Don't run it again — ask what they'd like instead.");
+                }
+                let p;
+                try { p = procs.start(command, { cwd: root, env: { ...(o.env ?? process.env), FORCE_COLOR: "0" }, shell: o.shell, name: typeof a.name === "string" ? a.name : undefined }); } catch (err) { throw new ToolFailure((err as Error).message); }
+                activity(`Started ${p.id} in the background: ${command}`);
+                const waited = await procs.waitFor(p.id, re, seconds(a.wait_seconds, re ? 60 : 3) * 1000, ctx.signal);
+                return report(p.id, re ? (waited === "matched" ? "wait_for matched" : waited === "timeout" ? "wait_for didn't show up in time (still running)" : waited) : undefined);
+            },
+        },
+
+        process_output: {
+            description: "A background process's new output since you last looked, and whether it's still running. Pass wait_for (a regular expression) and/or wait_seconds to wait for more first (e.g. until a rebuild finishes).",
+            parallel: true,
+            parameters: {
+                type: "object",
+                properties: {
+                    id: { type: "string", description: "The process id, e.g. p1" },
+                    wait_for: { type: "string", description: "Wait until new output matches this regular expression" },
+                    wait_seconds: { type: "integer", description: "How long to wait at most, 0–600 (default: 30 with wait_for, else 0)" },
+                },
+                required: ["id"],
+            },
+            run: async (a, ctx) => {
+                if (!known(a.id)) throw new ToolFailure(`No background process "${a.id}". list_processes shows them.`);
+                const re = pattern(a.wait_for);
+                const secs = seconds(a.wait_seconds, re ? 30 : 0);
+                const waited = secs > 0 || re ? await procs.waitFor(String(a.id).trim(), re, secs * 1000, ctx.signal) : undefined;
+                return report(String(a.id).trim(), waited);
+            },
+        },
+
+        process_input: {
+            description: "Types text into a background process (its standard input), e.g. an answer to a question it asks. A newline is added unless enter is false. The user approves it.",
+            parameters: {
+                type: "object",
+                properties: {
+                    id: { type: "string", description: "The process id, e.g. p1" },
+                    text: { type: "string", description: "What to type" },
+                    enter: { type: "boolean", description: "Press Enter after it (default true)" },
+                },
+                required: ["id", "text"],
+            },
+            run: async (a) => {
+                const p = known(a.id);
+                if (!p) throw new ToolFailure(`No background process "${a.id}". list_processes shows them.`);
+                const text = String(a.text ?? "");
+                if (!(await ask({ kind: "command", title: `Type into ${p.id} (${p.name})`, detail: text, remember: false }))) {
+                    throw new ToolFailure("The user declined typing this. Ask what they'd like instead.");
+                }
+                try { procs.write(p.id, a.enter === false ? text : `${text}\n`); } catch (err) { throw new ToolFailure((err as Error).message); }
+                await new Promise((r) => setTimeout(r, 500));
+                return report(p.id);
+            },
+        },
+
+        stop_process: {
+            description: "Stops a background process (and what it started). Stop the ones you started when you no longer need them.",
+            parameters: { type: "object", properties: { id: { type: "string", description: "The process id, e.g. p1" } }, required: ["id"] },
+            run: async (a) => {
+                const p = known(a.id);
+                if (!p) throw new ToolFailure(`No background process "${a.id}". list_processes shows them.`);
+                const end = await procs.stop(p.id);
+                activity(`Stopped ${p.id}`);
+                return report(end.id);
+            },
+        },
+
+        list_processes: {
+            description: "Lists the background processes: id, name, command and whether each is still running.",
+            parallel: true,
+            parameters: { type: "object", properties: {}, required: [] },
+            run: async () => {
+                const list = procs.list();
+                return list.length ? list.map((p) => `${p.id} · ${status(p)} · ${p.name}${p.name !== p.command ? ` · ${p.command}` : ""}`).join("\n") : "No background processes.";
+            },
+        },
+    };
 }

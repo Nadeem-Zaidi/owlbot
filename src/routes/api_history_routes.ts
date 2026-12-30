@@ -2,7 +2,7 @@ import { Request, Response, Router } from "express";
 import { ApiHistory, EXPORT_TYPES, exportFormat, HistoryError, parseFilters, toMarkdown } from "../service/api_history";
 
 // History of SDK conversations. The same routes are mounted twice:
-//   /api/sdk/conversations   with an sk-owl key (the SDK)
+//   /api/sdk/conversations   with an sk-gluon key (the SDK)
 //   /api/sdk-history         signed in (the Developer API page)
 // Both scope everything to req.user.sub: the key's owner or the signed-in user.
 //   GET    /                    a page: ?limit&cursor&agent&api_key&since&until
@@ -47,7 +47,7 @@ export function createApiHistoryRouter(history: ApiHistory): Router {
         const userId = uid(req);
         // Check the first page before the headers go out, so errors stay JSON.
         await history.list(userId, { ...filters, limit: 1 });
-        attachment(res, `owlbot-sdk-history-${stamp()}.${EXPORT_TYPES[format].ext}`, format);
+        attachment(res, `gluon-sdk-history-${stamp()}.${EXPORT_TYPES[format].ext}`, format);
         let closed = false;
         res.on("close", () => { closed = true; });
         await history.export(userId, format, filters, (chunk) => { if (!closed) res.write(chunk); }, bool(req.query.tools));

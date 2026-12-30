@@ -1,4 +1,4 @@
-# Owl Bot on ONE small server (AWS EC2 t3.small: 2 vCPU, 2 GB RAM).
+# Gluon on ONE small server (AWS EC2 t3.small: 2 vCPU, 2 GB RAM).
 #
 #   Internet ──► web (Caddy :80/:443, automatic HTTPS)
 #                  ├── /            → the React app (static files built into this image)
@@ -6,9 +6,9 @@
 #   api ──► postgres (pgvector)      api ──► converter:50051 (Python gRPC)
 #
 # Folder layout on the server (see README.md):
-#   ~/apps/owlbot            this repo (run compose from deploy/ec2)
-#   ~/apps/owlbot_frontend   the web app
-#   ~/apps/owlbot_python     the Python gRPC service
+#   ~/apps/gluon            this repo (run compose from deploy/ec2)
+#   ~/apps/gluon_frontend   the web app
+#   ~/apps/gluon_python     the Python gRPC service
 #
 # Start / update:   ./deploy.sh
 # Logs:             docker compose logs -f api
@@ -16,7 +16,7 @@
 # Memory is tight on 2 GB, so every service has a limit and the API runs as a
 # single process (no cluster, no Redis needed). setup.sh adds 2 GB of swap.
 
-name: owlbot
+name: gluon
 
 services:
   web:
@@ -24,7 +24,7 @@ services:
       context: .
       dockerfile: web.Dockerfile
       additional_contexts:
-        frontend: ${FRONTEND_DIR:-../../../owlbot_frontend}
+        frontend: ${FRONTEND_DIR:-../../../gluon_frontend}
       args:
         # Same-origin API: the browser calls https://<domain>/api/…
         VITE_API_URL: /api
@@ -77,7 +77,7 @@ services:
 
   converter:
     build:
-      context: ${PYTHON_DIR:-../../../owlbot_python}
+      context: ${PYTHON_DIR:-../../../gluon_python}
       dockerfile: Dockerfile
     restart: unless-stopped
     expose:

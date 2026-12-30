@@ -1,20 +1,21 @@
-// How Owl Bot charges: prepaid credit in US dollars.
-//  - Users add credit in packs ($5, $10, $20 by default) through Razorpay.
-//  - Every request takes what it really cost off the balance (the stored
-//    cost_usd of its usage rows), plus an optional markup.
-//  - A platform fee ($2 by default) is taken from the balance once in each
-//    calendar month (UTC) the account is used, starting with the first top-up.
+// How Gluon charges — two separate things, so neither is confusing:
+//  - The plan: $2 a month (by default), a Razorpay subscription that renews
+//    itself (card or UPI autopay). It keeps Gluon open for the user.
+//  - Credit: prepaid US dollars, added in packs ($5, $10, $20 by default).
+//    Only messages use it: each request takes what it really cost (the stored
+//    cost_usd of its usage rows), plus an optional markup. $5 added = $5.
 // Every number can be overridden from .env, so pricing changes need no code.
 
 export type PaymentCurrency = "INR" | "USD";
 
 export type BillingConfig = {
-    platformFeeUsd: number;
+    planUsd: number;             // the monthly plan's price (shown; Razorpay's plan sets what's charged)
+    razorpayPlanId: string | null;
     packsUsd: number[];
     currency: PaymentCurrency;
     usdInr: number;          // exchange rate used when charging in INR
     markupPct: number;       // added to model cost; 0 = charge cost price
-    welcomeUsd: number;      // free credit for a new account (no fee until the first top-up)
+    welcomeUsd: number;      // free credit for a new account
     lowBalanceUsd: number;   // below this the app warns
 };
 
@@ -32,7 +33,8 @@ const packs = (raw: string | undefined): number[] => {
 
 export function billingConfig(): BillingConfig {
     return {
-        platformFeeUsd: num("BILLING_PLATFORM_FEE_USD", 2),
+        planUsd: num("BILLING_PLAN_USD", 2),
+        razorpayPlanId: process.env.RAZORPAY_PLAN_ID?.trim() || null,
         packsUsd: packs(process.env.BILLING_TOPUP_PACKS_USD),
         currency: process.env.BILLING_CURRENCY?.trim().toUpperCase() === "USD" ? "USD" : "INR",
         usdInr: num("BILLING_USD_INR", 86) || 86,
@@ -45,8 +47,5 @@ export function billingConfig(): BillingConfig {
 // What Razorpay charges for `usd` of credit, in the currency's smallest unit (paise or cents).
 export const chargeFor = (usd: number, cfg: BillingConfig) =>
     Math.round(usd * (cfg.currency === "INR" ? cfg.usdInr : 1) * 100);
-
-// The calendar month a fee belongs to, e.g. "2027-01".
-export const feePeriod = (d = new Date()) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 
 export const roundUsd = (n: number) => Math.round(n * 1e6) / 1e6;

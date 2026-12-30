@@ -45,7 +45,7 @@ export function githubApi(fetchFn: typeof fetch = fetch): GitHub {
     const call = async <T>(token: string, method: string, path: string, body?: unknown): Promise<T> => {
         const res = await fetchFn(`https://api.github.com${path}`, {
             method,
-            headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "owlbot", ...(body ? { "Content-Type": "application/json" } : {}) },
+            headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "gluon", ...(body ? { "Content-Type": "application/json" } : {}) },
             body: body ? JSON.stringify(body) : undefined,
             signal: AbortSignal.timeout(30_000),
         });

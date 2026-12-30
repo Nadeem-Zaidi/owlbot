@@ -17,7 +17,7 @@ import { isContextOverflow, OVERFLOW_MESSAGE, pruneToolResults, ResultSlot } fro
 import { configuredHistoryTokens, loopBudget } from "../core/context/budget";
 import { estimateTokens as estimateRequestTokens } from "./token_estimate";
 import { TokenCounts } from "../repository/usage_repository";
-import { needsTitle } from "./title_policy";
+import { DEFAULT_TITLE, TITLE_MAX_TOKENS, TITLE_PROMPT, cleanTitle, finalTitle, needsTitle, titleTranscript, userTextOf } from "./title_policy";
 
 
 
@@ -188,67 +188,32 @@ export class OpenAIProvider implements ILLM {
         return { text: response.output_text ?? "", usage: openaiUsage(response.usage), model: response.model };
     }
 
-    async summarizeChat(message: ResponseInputItem[]): Promise<string> {
-        return (await this.generateTitle(message)).title;
+    async summarizeChat(message: ResponseInputItem[] | string): Promise<string> {
+        const transcript = typeof message === "string" ? message : JSON.stringify(message).slice(0, 3000);
+        return cleanTitle((await this.generateTitle(transcript)).raw) ?? DEFAULT_TITLE;
     }
 
-    // Also returns the tokens it used, so chatStream can report them.
-    private async generateTitle(message: ResponseInputItem[]): Promise<{ title: string; usage?: TokenCounts; model?: string }> {
-        const promptMessage: ResponseInputItem = {
-            type: "message",
-            role: "system",
-            content: [
-                {
-                    type: "input_text",
-                    text: `
-                            You are an expert conversation title generator.
-
-                            Your task is to generate a short, meaningful, and descriptive title that summarizes the user's message or conversation.
-
-                            Rules:
-                            - Return only the title.
-                            - Do not include quotes or explanations.
-                            - Use 4 to 8 words whenever possible.
-                            - Focus on the main topic or intent.
-                            - Preserve important technical terms, product names, and acronyms.
-                            - Make the title specific and searchable.
-                            - Use Title Case.
-                            - Maximum 60 characters.
-
-                            Examples:
-                            User: "Can you explain how rotary positional embeddings work?"
-                            Title: Rotary Positional Embeddings Explained
-
-                            User: "What GPU do I need to run DeepSeek V3?"
-                            Title: DeepSeek V3 GPU Requirements
-
-                            User: "How does attention use query key and value matrices?"
-                            Title: Query Key Value Attention
-
-                            User: "I want to build an LLM from scratch"
-                            Title: Building an LLM From Scratch
-
-                            Return only the generated title.
-                                `.trim(),
-                },
-            ],
-        };
-
-        const inputMessages = [promptMessage, ...message]
+    // The model's raw answer (cleaned up by the caller), or null on failure.
+    // Only a short transcript goes in (the user's message and the start of the
+    // reply): given the whole conversation the model tended to carry on the
+    // chat, and its answers became the "titles".
+    private async generateTitle(transcript: string): Promise<{ raw: string | null; usage?: TokenCounts; model?: string }> {
         try {
             const response = await this.client.responses.create({
-                model: this.config.model,
-                input: inputMessages,
-                temperature: 0.3,
-                max_output_tokens: 20,
+                model: process.env.OPENAI_SUMMARY_MODEL?.trim() || this.config.model,
+                input: [
+                    { type: "message", role: "system", content: [{ type: "input_text", text: TITLE_PROMPT }] },
+                    { type: "message", role: "user", content: [{ type: "input_text", text: transcript }] },
+                ] as ResponseInputItem[],
+                // No temperature (reasoning models reject it), and room for
+                // their thinking before the title.
+                max_output_tokens: TITLE_MAX_TOKENS,
             });
-            return { title: response.output_text?.trim() || "New Conversation", usage: openaiUsage(response.usage), model: response.model };
-
+            return { raw: response.output_text || null, usage: openaiUsage(response.usage), model: response.model };
         } catch (error) {
-            console.error("Failed to generate title:", error);
-            return { title: "New Conversation" };
+            console.warn(`[title] openai title request failed: ${error instanceof Error ? error.message : error}`);
+            return { raw: null };
         }
-
     }
     async *chatStream(messages: LLMMessage[], userId: string, sessionId: string, apiKey: string, signal: AbortSignal, model?: string, run?: ChatRunOptions): AsyncGenerator<LLMMessage, void, unknown> {
         const activeModel = model ?? this.config.model;
@@ -495,9 +460,10 @@ export class OpenAIProvider implements ILLM {
                                 inputMessages = [...inputMessages, ...this.fromInput([assistantMessage])];
                                 if (wantsTitle && !titleGenerated) {
                                     titleGenerated = true;
-                                    const generated = await this.generateTitle(inputMessages);
+                                    const firstUserText = userTextOf(messages);
+                                    const generated = await this.generateTitle(titleTranscript(firstUserText, event.text));
                                     if (generated.usage) yield usageIncrement(generated.usage, generated.model, "title");
-                                    const titleToUpdate = generated.title;
+                                    const titleToUpdate = finalTitle(generated.raw, firstUserText);
                                     await this.messageService.updateTitle(sessionId, userId, titleToUpdate);
                                     yield { type: "session_title", content: titleToUpdate };
                                 }

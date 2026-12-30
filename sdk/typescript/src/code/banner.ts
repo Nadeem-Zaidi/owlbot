@@ -1,12 +1,12 @@
-// The "OWLBOT CODE" title shown when owlbot-code starts (block letters).
+// The "GLUON CODE" title shown when gluon-code starts (block letters).
 // Picks a layout that fits the terminal: one line, two lines, or plain text.
 
 const LETTERS: Record<string, string[]> = {
+    G: [" ██████╗ ", "██╔════╝ ", "██║  ███╗", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+    U: ["██╗   ██╗", "██║   ██║", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+    N: ["███╗   ██╗", "████╗  ██║", "██╔██╗ ██║", "██║╚██╗██║", "██║ ╚████║", "╚═╝  ╚═══╝"],
     O: [" ██████╗ ", "██╔═══██╗", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
-    W: ["██╗    ██╗", "██║    ██║", "██║ █╗ ██║", "██║███╗██║", "╚███╔███╔╝", " ╚══╝╚══╝ "],
     L: ["██╗     ", "██║     ", "██║     ", "██║     ", "███████╗", "╚══════╝"],
-    B: ["██████╗ ", "██╔══██╗", "██████╔╝", "██╔══██╗", "██████╔╝", "╚═════╝ "],
-    T: ["████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "],
     C: [" ██████╗", "██╔════╝", "██║     ", "██║     ", "╚██████╗", " ╚═════╝"],
     D: ["██████╗ ", "██╔══██╗", "██║  ██║", "██║  ██║", "██████╔╝", "╚═════╝ "],
     E: ["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "███████╗", "╚══════╝"],
@@ -23,16 +23,16 @@ export function blockWord(word: string): string[] {
     return rows;
 }
 
-// columns: the terminal width. paintA/paintB colour "OWLBOT" and "CODE".
+// columns: the terminal width. paintA/paintB colour "GLUON" and "CODE".
 export function banner(columns: number, paintA: (s: string) => string = (s) => s, paintB: (s: string) => string = (s) => s): string {
-    const owl = blockWord("OWLBOT");
+    const gluon = blockWord("GLUON");
     const code = blockWord("CODE");
     const width = (rows: string[]) => Math.max(...rows.map((r) => r.length));
-    if (columns >= width(owl) + 1 + width(code)) {
-        return owl.map((r, i) => paintA(r) + " " + paintB(code[i])).join("\n");
+    if (columns >= width(gluon) + 1 + width(code)) {
+        return gluon.map((r, i) => paintA(r) + " " + paintB(code[i])).join("\n");
     }
-    if (columns >= width(owl)) {
-        return [...owl.map(paintA), ...code.map(paintB)].join("\n");
+    if (columns >= width(gluon)) {
+        return [...gluon.map(paintA), ...code.map(paintB)].join("\n");
     }
-    return paintA("OWLBOT") + " " + paintB("CODE");
+    return paintA("GLUON") + " " + paintB("CODE");
 }

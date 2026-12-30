@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup of a fresh Ubuntu 24.04 EC2 instance for Owl Bot.
+# One-time setup of a fresh Ubuntu 24.04 EC2 instance for Gluon.
 #   curl/scp this file to the server, then:  bash setup.sh
 # Safe to re-run.
 set -euo pipefail
@@ -13,7 +13,7 @@ if ! swapon --show | grep -q /swapfile; then
   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
 fi
 # Prefer RAM; use swap only under pressure.
-echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-owlbot.conf >/dev/null
+echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-gluon.conf >/dev/null
 sudo sysctl -q --system
 
 echo "==> Docker Engine + Compose plugin"

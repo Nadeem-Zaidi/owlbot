@@ -8,7 +8,7 @@ const ENV_STATE_KEY = "anthropic_environment_id";
 // and a new one if the key is replaced by one from another account.
 export const ownKeyEnvStateKey = (keyId: string, apiKey: string) =>
     `${ENV_STATE_KEY}:key:${keyId}:${createHash("sha256").update(apiKey).digest("hex").slice(0, 12)}`;
-const ENV_NAME = "owlbot-native-agents";
+const ENV_NAME = "gluon-native-agents";
 const SANDBOX_TOOLS = ["bash", "read", "write", "edit", "glob", "grep"] as const;
 const WEB_TOOLS = ["web_search", "web_fetch"] as const;
 // Managed Agents: files written here are kept and listed per session.
@@ -62,7 +62,7 @@ export class ClaudeNativeBackend implements NativeBackend {
             description: spec.description || null,
             tools: toolset,
             mcp_servers: spec.mcp_servers.map((s) => ({ type: "url" as const, name: s.name, url: s.url })),
-            metadata: { app: "owlbot" },
+            metadata: { app: "gluon" },
         };
     }
 

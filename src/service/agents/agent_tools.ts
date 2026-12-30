@@ -29,7 +29,7 @@ export const BUILTIN_TOOLS = [
     { id: "code_interpreter", label: "Code interpreter", description: "Runs Python for maths and data. ChatGPT models only." },
     // Added to the agent only in its owner's live chat in the desktop app
     // (AgentService.buildRun); the user approves every command there.
-    { id: "run_local_command", label: "Run local commands (desktop app)", description: "Runs shell commands on your own computer, each approved by you in the Owl Bot desktop app.", desktopOnly: true },
+    { id: "run_local_command", label: "Run local commands (desktop app)", description: "Runs shell commands on your own computer, each approved by you in the Gluon desktop app.", desktopOnly: true },
 ] as const;
 
 export type BuiltinToolId = (typeof BUILTIN_TOOLS)[number]["id"];

@@ -12,7 +12,7 @@ const packageDefinition = protoLoader.loadSync(PROTO_PATH, {
     oneofs: true,
 });
 
-const proto: any = grpc.loadPackageDefinition(packageDefinition).owlbot;
+const proto: any = grpc.loadPackageDefinition(packageDefinition).gluon;
 
 const GRPC_SERVER_ADDRESS = process.env.GRPC_SERVER_ADDRESS || "localhost:50051";
 
@@ -74,7 +74,7 @@ export function runPython(code: string, args: Record<string, unknown>, secrets: 
                     const unavailable = err.code === grpc.status.UNAVAILABLE;
                     const unimplemented = err.code === grpc.status.UNIMPLEMENTED;
                     return reject(new Error(
-                        unavailable ? `The Python service isn't reachable at ${GRPC_SERVER_ADDRESS} — start it (python_prac/owlbot).`
+                        unavailable ? `The Python service isn't reachable at ${GRPC_SERVER_ADDRESS} — start it (python_prac/gluon).`
                             : unimplemented ? "The Python service is running an old version without the code runner — restart it."
                                 : `Python service error: ${err.details || err.message}`
                     ));
@@ -122,7 +122,7 @@ export function buildDocument(kind: "word" | "excel", spec: unknown, style: unkn
 // "Something went wrong".
 function serviceError(err: grpc.ServiceError, whenDown: string): Error & { status: number; expose: true } {
     const e = new Error(err.code === grpc.status.UNAVAILABLE
-        ? `${whenDown} The document service isn't running: start the Python service (python_prac/owlbot).`
+        ? `${whenDown} The document service isn't running: start the Python service (python_prac/gluon).`
         : `The document service failed: ${err.details || err.message}`) as Error & { status: number; expose: true };
     e.status = 503;
     e.expose = true;

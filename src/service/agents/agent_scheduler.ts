@@ -105,7 +105,7 @@ export class AgentScheduler {
                 const result = await this.email.sendForUser(s.user_id, {
                     to: s.email_to,
                     subject: `${ok ? "" : "⚠️ "}${agent.name} — ${s.name}`,
-                    text: `${body}\n\n—\nSent by your Owl Bot schedule "${s.name}".`,
+                    text: `${body}\n\n—\nSent by your Gluon schedule "${s.name}".`,
                 });
                 if (!result.ok) console.warn(`[agents] couldn't email "${s.name}": ${result.error}`);
             }

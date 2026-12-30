@@ -1,55 +1,61 @@
 #!/usr/bin/env node
-// owlbot-code: a coding agent in your terminal, on your Owl Bot models and
+// gluon-code: a coding agent in your terminal, on your Gluon models and
 // agents. It works in the folder you start it in: it reads and searches the
 // code there, edits files and runs commands — asking you first.
 //
 //   cd my-project
-//   OWLBOT_API_KEY=sk-owl-… npx owlbot-code
-//   npx owlbot-code -p "why does npm test fail?"     (one question, then exit)
+//   GLUON_API_KEY=sk-gluon-… npx gluon-code
+//   npx gluon-code -p "why does npm test fail?"     (one question, then exit)
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { banner } from "./banner";
-import { Owl, OwlError, type ModelInfo, type StreamEvent } from "../index";
+import { Gluon, GluonError, type ModelInfo, type StreamEvent } from "../index";
 import type { PlanStep } from "./tools";
 import { Permissions } from "./permissions";
+import { isShell, SHELLS, type ShellName } from "./processes";
 import { CodeSession, DEFAULT_MAX_MINUTES, DEFAULT_MAX_ROUNDS, isMode, MODES, type Asker, type Mode, type SessionNotice } from "./session";
 
 export { DEFAULT_MAX_MINUTES, DEFAULT_MAX_ROUNDS, projectContext } from "./session";
 
-const HELP = `owlbot-code — a coding agent for the folder you run it in
+const HELP = `gluon-code — a coding agent for the folder you run it in
 
-Usage: owlbot-code [options] [prompt]
+Usage: gluon-code [options] [prompt]
 
 Options:
   -m, --model <id>      model to use (see /models; default: the app's default model)
-  -a, --agent <id>      talk to one of your Owl Bot agents instead of a model
+  -a, --agent <id>      talk to one of your Gluon agents instead of a model
   -p, --print           answer the prompt, print the reply and exit
       --auto-edit       edit files without asking (commands still ask)
       --auto, --yes     never ask (same as /mode auto) — use on committed code
                         (deny rules in settings still apply)
       --max-rounds <n>  tool rounds per answer (1–200, default ${DEFAULT_MAX_ROUNDS})
       --max-minutes <n> minutes per answer (1–180, default ${DEFAULT_MAX_MINUTES})
+      --shell <name>    the shell for commands: ${SHELLS.join(", ")} (default: GLUON_SHELL,
+                        else cmd.exe on Windows and sh elsewhere)
       --cwd <folder>    project folder (default: the current folder)
-      --base-url <url>  your Owl Bot server (default: OWLBOT_BASE_URL or http://localhost:3000)
+      --base-url <url>  your Gluon server (default: GLUON_BASE_URL or http://localhost:3000)
   -h, --help            this help
 
-Needs OWLBOT_API_KEY (an sk-owl-… key from Owl Bot → Developer API).
-Project instructions: OWLBOT.md or AGENTS.md in the folder, if there is one.
-Settings: .owlbot/settings.json in the project and in your home folder —
+Needs GLUON_API_KEY (an sk-gluon-… key from Gluon → Developer API).
+Project instructions: GLUON.md or AGENTS.md in the folder, if there is one.
+Settings: .gluon/settings.json in the project and in your home folder —
   { "allow": ["npm test", "npm run *"], "deny": ["git push*"], "autoEdit": false }
   allow: commands that run without asking (simple commands only, * = anything);
   deny: commands that never run. Answer "a" at a prompt to add a command to allow.
 
 In the chat: /help, /new (fresh conversation), /models, /model <number or id>,
-  /mode [ask|edits|auto] (how much it asks; /auto for short), /permissions, /exit.
-Set OWLBOT_NO_BANNER=1 to skip the title at start.
+  /mode [ask|edits|auto] (how much it asks; /auto for short), /permissions,
+  /ps (background processes it started), /stop <id>, /exit.
+Background processes (dev servers, docker compose up…) stop when you quit.
+Set GLUON_NO_BANNER=1 to skip the title at start.
 Ctrl+C stops the current answer; Ctrl+C again (or Ctrl+D) quits.`;
 
-type Args = { model?: string; agent?: string; print: boolean; autoEdit: boolean; yes: boolean; cwd: string; baseUrl?: string; prompt: string; maxRounds: number; maxMinutes: number };
+type Args = { model?: string; agent?: string; print: boolean; autoEdit: boolean; yes: boolean; cwd: string; baseUrl?: string; prompt: string; maxRounds: number; maxMinutes: number; shell: ShellName };
 
 export function parseArgs(argv: string[]): Args | "help" {
-    const a: Args = { print: false, autoEdit: false, yes: false, cwd: process.cwd(), prompt: "", maxRounds: DEFAULT_MAX_ROUNDS, maxMinutes: DEFAULT_MAX_MINUTES };
+    const envShell = process.env.GLUON_SHELL;
+    const a: Args = { print: false, autoEdit: false, yes: false, cwd: process.cwd(), prompt: "", maxRounds: DEFAULT_MAX_ROUNDS, maxMinutes: DEFAULT_MAX_MINUTES, shell: isShell(envShell) ? envShell : "default" };
     const whole = (v: string, name: string, max: number) => {
         const n = Number(v);
         if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`${name} must be a whole number from 1 to ${max}`);
@@ -72,6 +78,11 @@ export function parseArgs(argv: string[]): Args | "help" {
         else if (v === "--max-rounds") a.maxRounds = whole(next(), v, 200);
         else if (v === "--max-minutes") a.maxMinutes = whole(next(), v, 180);
         else if (v === "--cwd") a.cwd = path.resolve(next());
+        else if (v === "--shell") {
+            const sh = next();
+            if (!isShell(sh)) throw new Error(`--shell must be one of ${SHELLS.join(", ")}`);
+            a.shell = sh;
+        }
         else if (v === "--base-url") a.baseUrl = next();
         else if (v.startsWith("-") && v !== "-") throw new Error(`Unknown option ${v} (see --help)`);
         else rest.push(v);
@@ -106,14 +117,14 @@ async function main(): Promise<number> {
     try { args = parseArgs(process.argv.slice(2)); } catch (err) { console.error(red(String((err as Error).message))); return 2; }
     if (args === "help") { console.log(HELP); return 0; }
     const opts = args;
-    if (!process.env.OWLBOT_API_KEY) {
-        console.error(red("Set OWLBOT_API_KEY to an sk-owl-… key (Owl Bot → Developer API → Create key)."));
+    if (!process.env.GLUON_API_KEY) {
+        console.error(red("Set GLUON_API_KEY to an sk-gluon-… key (Gluon → Developer API → Create key)."));
         return 2;
     }
     const root = opts.cwd;
     if (!existsSync(root)) { console.error(red(`No folder ${root}`)); return 2; }
 
-    const owl = new Owl({ baseUrl: opts.baseUrl });
+    const gluon = new Gluon({ baseUrl: opts.baseUrl });
     const interactive = !opts.print && process.stdin.isTTY;
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: !!process.stdin.isTTY });
     // A question that a stopped run (Ctrl+C) cancels: null.
@@ -146,7 +157,7 @@ async function main(): Promise<number> {
         s.status === "done" ? green(`  ✓ ${s.step}`) : s.status === "in_progress" ? bold(cyan(`  ▸ ${s.step}`)) : dim(`  ○ ${s.step}`)).join("\n"));
 
     const session = new CodeSession({
-        owl, root, permissions, ask,
+        gluon, root, permissions, ask,
         agent: opts.agent,
         model: opts.model,
         mode: opts.yes ? "auto" : opts.autoEdit || permissions.autoEdit ? "edits" : "ask",
@@ -154,7 +165,13 @@ async function main(): Promise<number> {
         onPlan: showPlan,
         onActivity: (l) => line(dim(`● ${l}`)),
         onNotice: notice,
+        shell: opts.shell,
+        // A command's output as it runs (dimmed).
+        commandEvents: { output: (_id, chunk) => out(dim(chunk.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ""))) },
+        processHooks: { onExit: (p) => line(dim(`■ ${p.id} (${p.name}) ended — exit code ${p.exitCode ?? "?"}`)) },
     });
+    // Background processes end with gluon-code.
+    process.on("exit", () => session.dispose(true));
     const tools = session.tools;
     let listed: ModelInfo[] = [];
 
@@ -173,7 +190,7 @@ async function main(): Promise<number> {
             return true;
         } catch (err) {
             if (signal.aborted) return false;
-            line(red(`✗ ${err instanceof OwlError ? err.message : String((err as Error)?.message ?? err)}`));
+            line(red(`✗ ${err instanceof GluonError ? err.message : String((err as Error)?.message ?? err)}`));
             return false;
         } finally {
             running = null;
@@ -184,7 +201,7 @@ async function main(): Promise<number> {
     const show = (e: StreamEvent) => {
         if (e.type === "text") out(e.delta);
         else if (e.type === "tool" && e.status === "started" && e.name && !(e.name in tools)) line(dim(`● ${e.name}`));
-        else if (e.type === "file") line(dim(`📎 ${e.file.filename} — owl.files.download("${e.file.id}")`));
+        else if (e.type === "file") line(dim(`📎 ${e.file.filename} — gluon.files.download("${e.file.id}")`));
         else if (e.type === "done") {
             const u = e.result.usage;
             line(dim(`— ${e.result.model}${u?.total_tokens ? ` · ${u.total_tokens.toLocaleString()} tokens` : ""}`));
@@ -192,8 +209,8 @@ async function main(): Promise<number> {
     };
 
     if (!opts.print) {
-        if (process.stdout.isTTY && !process.env.OWLBOT_NO_BANNER) console.log(`\n${banner(process.stdout.columns ?? 80, cyan, yellow)}\n`);
-        console.log(`${bold("Owl Code")} ${dim(`· ${root}`)}`);
+        if (process.stdout.isTTY && !process.env.GLUON_NO_BANNER) console.log(`\n${banner(process.stdout.columns ?? 80, cyan, yellow)}\n`);
+        console.log(`${bold("Gluon Code")} ${dim(`· ${root}`)}`);
         console.log(dim(opts.agent ? `agent ${opts.agent}` : `model ${session.model ?? "the app's default"} · mode ${session.mode} · /help for commands`));
     }
     const ok = opts.prompt ? await turn(opts.prompt) : true;
@@ -214,12 +231,25 @@ async function main(): Promise<number> {
             line(`${bold("Run without asking:")} ${permissions.allow.join(", ") || dim("none")}`);
             line(`${bold("Never run:")} ${permissions.deny.join(", ") || dim("none")}`);
             line(`${bold("Mode:")} ${MODES[session.mode]}`);
-            line(dim("Change them in .owlbot/settings.json (this project) or ~/.owlbot/settings.json (all projects)."));
+            line(dim("Change them in .gluon/settings.json (this project) or ~/.gluon/settings.json (all projects)."));
             continue;
         }
         if (t === "/new") { session.reset(); line(dim("New conversation.")); continue; }
+        if (t === "/ps") {
+            const list = session.processes?.list() ?? [];
+            if (!list.length) line(dim("No background processes."));
+            for (const p of list) line(`${p.running ? green("●") : dim("○")} ${p.id}  ${p.name}${p.running ? "" : dim(` (exit ${p.exitCode ?? "?"})`)}`);
+            continue;
+        }
         const [cmd, ...rest] = t.split(/\s+/);
         const arg = rest.join(" ");
+        if (cmd === "/stop") {
+            const p = arg ? session.processes?.get(arg) : undefined;
+            if (!p) { line(yellow(arg ? `No background process ${arg} — /ps lists them.` : "Use /stop <id> (see /ps).")); continue; }
+            await session.processes!.stop(p.id);
+            line(dim(`Stopped ${p.id}.`));
+            continue;
+        }
         if (cmd === "/mode" || cmd === "/auto") {
             const want = cmd === "/auto" ? "auto" : arg.toLowerCase();
             if (!want) { line(`${bold("Mode:")} ${MODES[session.mode]}\n${dim("Change with /mode ask | edits | auto")}`); continue; }

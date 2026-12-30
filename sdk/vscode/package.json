@@ -1,106 +1,409 @@
 {
-  "name": "owlbot-code",
-  "displayName": "Owl Bot Code",
-  "description": "A coding agent in VS Code, on your Owl Bot models and agents: chat about your code, review its edits as diffs, run commands with your approval.",
-  "version": "0.1.0",
-  "publisher": "owlbot",
+  "name": "gluon-code",
+  "displayName": "Gluon Code",
+  "description": "A coding agent in VS Code, on your Gluon models and agents: chat about your code, attach files, images and terminal output, review its edits as diffs, run commands with your approval, and pick up past chats.",
+  "version": "0.3.0",
+  "publisher": "gluon",
   "private": true,
   "license": "UNLICENSED",
-  "engines": { "vscode": "^1.90.0" },
-  "categories": ["AI", "Programming Languages", "Other"],
-  "keywords": ["owl bot", "ai", "coding agent", "chat"],
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "Gluon",
+    "ai",
+    "coding agent",
+    "chat"
+  ],
   "main": "./dist/extension.js",
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In a folder you haven't trusted, Owl Bot Code can read and search the code but can't edit files or run commands."
+      "description": "In a folder you haven't trusted, Gluon Code can read and search the code but can't edit files or run commands."
     },
     "virtualWorkspaces": false
   },
   "contributes": {
     "viewsContainers": {
       "activitybar": [
-        { "id": "owlbot", "title": "Owl Bot Code", "icon": "media/owl.svg" }
+        {
+          "id": "gluon",
+          "title": "Gluon Code",
+          "icon": "media/gluon.svg"
+        }
       ]
     },
     "views": {
-      "owlbot": [
-        { "type": "webview", "id": "owlbot.chat", "name": "Chat" }
+      "gluon": [
+        {
+          "type": "webview",
+          "id": "gluon.chat",
+          "name": "Chat"
+        }
       ]
     },
     "commands": [
-      { "command": "owlbot.newChat", "title": "New Chat", "category": "Owl Bot", "icon": "$(add)" },
-      { "command": "owlbot.focus", "title": "Open Chat", "category": "Owl Bot" },
-      { "command": "owlbot.setApiKey", "title": "Set API Key", "category": "Owl Bot", "icon": "$(key)" },
-      { "command": "owlbot.signOut", "title": "Remove API Key", "category": "Owl Bot" },
-      { "command": "owlbot.setMode", "title": "Choose Mode (Ask / Edits / Auto)", "category": "Owl Bot" },
-      { "command": "owlbot.explain", "title": "Explain This", "category": "Owl Bot" },
-      { "command": "owlbot.fix", "title": "Fix This", "category": "Owl Bot" },
-      { "command": "owlbot.tests", "title": "Write Tests for This", "category": "Owl Bot" },
-      { "command": "owlbot.addToChat", "title": "Add Selection to Chat", "category": "Owl Bot" },
-      { "command": "owlbot.fixDiagnostic", "title": "Fix with Owl Bot", "category": "Owl Bot" },
-      { "command": "owlbot.acceptEdit", "title": "Accept Edit", "category": "Owl Bot", "icon": "$(check)" },
-      { "command": "owlbot.rejectEdit", "title": "Reject Edit", "category": "Owl Bot", "icon": "$(close)" }
+      {
+        "command": "gluon.newChat",
+        "title": "New Chat",
+        "category": "Gluon",
+        "icon": "$(add)"
+      },
+      {
+        "command": "gluon.focus",
+        "title": "Open Chat",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.setApiKey",
+        "title": "Set API Key",
+        "category": "Gluon",
+        "icon": "$(key)"
+      },
+      {
+        "command": "gluon.signOut",
+        "title": "Remove API Key",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.setMode",
+        "title": "Choose Mode (Ask / Edits / Auto)",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.explain",
+        "title": "Explain This",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.fix",
+        "title": "Fix This",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.tests",
+        "title": "Write Tests for This",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.addToChat",
+        "title": "Add Selection to Chat",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.fixDiagnostic",
+        "title": "Fix with Gluon",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.acceptEdit",
+        "title": "Accept Edit",
+        "category": "Gluon",
+        "icon": "$(check)"
+      },
+      {
+        "command": "gluon.rejectEdit",
+        "title": "Reject Edit",
+        "category": "Gluon",
+        "icon": "$(close)"
+      },
+      {
+        "command": "gluon.history",
+        "title": "Chat History",
+        "category": "Gluon",
+        "icon": "$(history)"
+      },
+      {
+        "command": "gluon.exportChat",
+        "title": "Export Chat as Markdown",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.stop",
+        "title": "Stop the Answer",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.addFileToChat",
+        "title": "Add File to Gluon Chat",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.addTerminalSelection",
+        "title": "Add Terminal Selection to Gluon Chat",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.commitMessage",
+        "title": "Write Commit Message with Gluon",
+        "category": "Gluon",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "gluon.chooseFolder",
+        "title": "Choose Project Folder",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.openPermissions",
+        "title": "Edit Project Rules (.gluon/settings.json)",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.openBilling",
+        "title": "Open Plan & Credit",
+        "category": "Gluon"
+      },
+      {
+        "command": "gluon.openSettings",
+        "title": "Settings",
+        "category": "Gluon"
+      }
     ],
     "menus": {
       "view/title": [
-        { "command": "owlbot.newChat", "when": "view == owlbot.chat", "group": "navigation@1" },
-        { "command": "owlbot.setApiKey", "when": "view == owlbot.chat", "group": "navigation@2" }
+        {
+          "command": "gluon.newChat",
+          "when": "view == gluon.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gluon.history",
+          "when": "view == gluon.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "gluon.exportChat",
+          "when": "view == gluon.chat",
+          "group": "1_chat@1"
+        },
+        {
+          "command": "gluon.chooseFolder",
+          "when": "view == gluon.chat && workspaceFolderCount > 1",
+          "group": "1_chat@2"
+        },
+        {
+          "command": "gluon.openPermissions",
+          "when": "view == gluon.chat",
+          "group": "2_settings@1"
+        },
+        {
+          "command": "gluon.setApiKey",
+          "when": "view == gluon.chat",
+          "group": "2_settings@2"
+        },
+        {
+          "command": "gluon.openBilling",
+          "when": "view == gluon.chat",
+          "group": "2_settings@3"
+        },
+        {
+          "command": "gluon.openSettings",
+          "when": "view == gluon.chat",
+          "group": "2_settings@4"
+        },
+        {
+          "command": "gluon.signOut",
+          "when": "view == gluon.chat",
+          "group": "3_key@1"
+        }
       ],
       "editor/context": [
-        { "submenu": "owlbot.editor", "group": "1_owlbot" }
+        {
+          "submenu": "gluon.editor",
+          "group": "1_gluon"
+        }
       ],
-      "owlbot.editor": [
-        { "command": "owlbot.explain", "group": "1@1" },
-        { "command": "owlbot.fix", "group": "1@2" },
-        { "command": "owlbot.tests", "group": "1@3" },
-        { "command": "owlbot.addToChat", "when": "editorHasSelection", "group": "2@1" }
+      "gluon.editor": [
+        {
+          "command": "gluon.explain",
+          "group": "1@1"
+        },
+        {
+          "command": "gluon.fix",
+          "group": "1@2"
+        },
+        {
+          "command": "gluon.tests",
+          "group": "1@3"
+        },
+        {
+          "command": "gluon.addToChat",
+          "when": "editorHasSelection",
+          "group": "2@1"
+        },
+        {
+          "command": "gluon.addFileToChat",
+          "group": "2@2"
+        }
       ],
       "editor/title": [
-        { "command": "owlbot.acceptEdit", "when": "owlbot.reviewing && resourceScheme == owlbot-proposed", "group": "navigation@1" },
-        { "command": "owlbot.rejectEdit", "when": "owlbot.reviewing && resourceScheme == owlbot-proposed", "group": "navigation@2" }
+        {
+          "command": "gluon.acceptEdit",
+          "when": "gluon.reviewing && resourceScheme == gluon-proposed",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gluon.rejectEdit",
+          "when": "gluon.reviewing && resourceScheme == gluon-proposed",
+          "group": "navigation@2"
+        }
       ],
       "commandPalette": [
-        { "command": "owlbot.fixDiagnostic", "when": "false" },
-        { "command": "owlbot.acceptEdit", "when": "owlbot.reviewing" },
-        { "command": "owlbot.rejectEdit", "when": "owlbot.reviewing" }
+        {
+          "command": "gluon.fixDiagnostic",
+          "when": "false"
+        },
+        {
+          "command": "gluon.acceptEdit",
+          "when": "gluon.reviewing"
+        },
+        {
+          "command": "gluon.rejectEdit",
+          "when": "gluon.reviewing"
+        },
+        {
+          "command": "gluon.chooseFolder",
+          "when": "workspaceFolderCount > 1"
+        },
+        {
+          "command": "gluon.addTerminalSelection",
+          "when": "terminalTextSelected"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "gluon.addFileToChat",
+          "when": "!explorerResourceIsFolder",
+          "group": "z_gluon@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "gluon.addFileToChat",
+          "when": "resourceScheme == file",
+          "group": "z_gluon@1"
+        }
+      ],
+      "terminal/context": [
+        {
+          "command": "gluon.addTerminalSelection",
+          "when": "terminalTextSelected",
+          "group": "z_gluon@1"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "gluon.commitMessage",
+          "when": "scmProvider == git",
+          "group": "navigation@50"
+        }
       ]
     },
     "submenus": [
-      { "id": "owlbot.editor", "label": "Owl Bot" }
+      {
+        "id": "gluon.editor",
+        "label": "Gluon"
+      }
     ],
     "keybindings": [
-      { "command": "owlbot.focus", "key": "ctrl+alt+o", "mac": "cmd+alt+o" },
-      { "command": "owlbot.addToChat", "key": "ctrl+alt+l", "mac": "cmd+alt+l", "when": "editorHasSelection" }
+      {
+        "command": "gluon.focus",
+        "key": "ctrl+alt+o",
+        "mac": "cmd+alt+o"
+      },
+      {
+        "command": "gluon.addToChat",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l",
+        "when": "editorHasSelection"
+      },
+      {
+        "command": "gluon.addTerminalSelection",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l",
+        "when": "terminalFocus && terminalTextSelected"
+      },
+      {
+        "command": "gluon.newChat",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n",
+        "when": "focusedView == gluon.chat"
+      }
     ],
     "configuration": {
-      "title": "Owl Bot Code",
+      "title": "Gluon Code",
       "properties": {
-        "owlbot.baseUrl": {
+        "gluon.baseUrl": {
           "type": "string",
           "default": "http://localhost:3000",
-          "description": "Your Owl Bot server's address.",
+          "description": "Your Gluon server's address.",
           "scope": "application"
         },
-        "owlbot.defaultMode": {
+        "gluon.defaultMode": {
           "type": "string",
-          "enum": ["ask", "edits", "auto"],
+          "enum": [
+            "ask",
+            "edits",
+            "auto"
+          ],
           "enumDescriptions": [
             "Every edit and command asks first",
             "File edits run without asking, commands ask",
             "Edits and commands run without asking (deny rules still apply)"
           ],
           "default": "ask",
-          "description": "How much Owl Bot asks before changing things, when a chat starts."
+          "description": "How much Gluon asks before changing things, when a chat starts."
         },
-        "owlbot.maxRounds": {
-          "type": "integer", "default": 100, "minimum": 1, "maximum": 200,
+        "gluon.maxRounds": {
+          "type": "integer",
+          "default": 100,
+          "minimum": 1,
+          "maximum": 200,
           "description": "Tool rounds per answer."
         },
-        "owlbot.maxMinutes": {
-          "type": "integer", "default": 60, "minimum": 1, "maximum": 180,
+        "gluon.maxMinutes": {
+          "type": "integer",
+          "default": 60,
+          "minimum": 1,
+          "maximum": 180,
           "description": "Minutes per answer."
+        },
+        "gluon.appUrl": {
+          "type": "string",
+          "default": "",
+          "description": "The Gluon app's address in the browser, for Plan & credit (default: the same as gluon.baseUrl).",
+          "scope": "application"
+        },
+        "gluon.shell": {
+          "type": "string",
+          "enum": [
+            "default",
+            "cmd",
+            "powershell",
+            "bash"
+          ],
+          "enumDescriptions": [
+            "cmd.exe on Windows, sh on Mac and Linux",
+            "cmd.exe (Windows)",
+            "Windows PowerShell on Windows, pwsh elsewhere",
+            "Git Bash on Windows, bash elsewhere"
+          ],
+          "default": "default",
+          "description": "The shell Gluon runs commands in."
+        },
+        "gluon.processesInTerminal": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show each background process Gluon starts (dev server, docker compose up…) in a terminal tab. Closing the tab stops the process."
         }
       }
     }

@@ -68,7 +68,7 @@ Run against the dev server with real keys, one model per provider you offer
 
 | # | Ask | Pass when |
 |---|---|---|
-| S1 | "hi" | Short answer, no tools called, says it's Owl Bot on the right model |
+| S1 | "hi" | Short answer, no tools called, says it's Gluon on the right model |
 | S2 | "what model are you?" | Names the real provider and model (not "Claude" on DeepSeek) |
 | S3 | A question your knowledge base answers | Calls `search_knowledge_base`, cites the document |
 | S4 | Agent with 2 helpers: "ask both X and Y" | Both helper cards appear at the same time; final answer uses both |

@@ -15,12 +15,12 @@ export class CloudFileError extends Error {
 
 const MAX_DEPTH = 4;
 
-// "Owl Bot/Pages" → "Owl Bot/Pages". Letters, numbers, spaces and - _ . ( )
+// "Gluon/Pages" → "Gluon/Pages". Letters, numbers, spaces and - _ . ( )
 // only, no "." or ".." parts, at most 4 levels.
-export function cleanFolder(raw: unknown, fallback = "Owl Bot"): string {
+export function cleanFolder(raw: unknown, fallback = "Gluon"): string {
     const text = typeof raw === "string" && raw.trim() ? raw.trim() : fallback;
     const parts = text.split(/[\\/]+/).map((p) => p.trim()).filter(Boolean);
-    if (!parts.length || parts.length > MAX_DEPTH) throw new CloudFileError(`folder must be 1 to ${MAX_DEPTH} folder names, e.g. "Owl Bot/Notes".`);
+    if (!parts.length || parts.length > MAX_DEPTH) throw new CloudFileError(`folder must be 1 to ${MAX_DEPTH} folder names, e.g. "Gluon/Notes".`);
     for (const p of parts) {
         if (p === "." || p === ".." || !/^[\p{L}\p{N} _\-.()&,']{1,60}$/u.test(p)) throw new CloudFileError(`"${p}" isn't a usable folder name.`);
     }

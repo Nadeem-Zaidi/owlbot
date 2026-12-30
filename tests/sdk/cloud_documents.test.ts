@@ -1,5 +1,5 @@
 // Word documents saved to the user's cloud storage through the SDK
-// (owl.documents.createWord / owl.storage.download): the real router,
+// (gluon.documents.createWord / gluon.storage.download): the real router,
 // CloudFiles and SDK client; an in-memory store and a fake Word builder.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -8,11 +8,11 @@ import type { AddressInfo } from "node:net";
 import { createSdkRouter } from "../../src/routes/sdk_routes";
 import { CloudFiles, cleanFolder } from "../../src/core/documents/cloud_files";
 import { DocumentError } from "../../src/core/documents/document_service";
-import { Owl, OwlError } from "../../sdk/typescript/src/index";
+import { Gluon, GluonError } from "../../sdk/typescript/src/index";
 import type { IFileStore } from "../../src/interfaces/ifilestore";
 
 const U = "user-1";
-const KEY = "sk-owl-v1-docs";
+const KEY = "sk-gluon-v1-docs";
 
 function memoryStore() {
     const files = new Map<string, Buffer>();
@@ -63,26 +63,26 @@ describe("SDK: Word documents in cloud storage", () => {
     });
     after(() => server.close());
 
-    const owl = () => new Owl({ apiKey: KEY, baseUrl: base });
+    const gluon = () => new Gluon({ apiKey: KEY, baseUrl: base });
 
-    it("saves a Word document to the Owl Bot folder of the user's storage", async () => {
-        const f = await owl().documents.createWord({ title: "Page notes", markdown: "# Notes\n\n- one" });
-        assert.deepEqual(f, { key: `${U}/Owl Bot/Page notes.docx`, filename: "Page notes.docx", folder: "Owl Bot", size: "DOCX:Page notes".length, indexed: true });
+    it("saves a Word document to the Gluon folder of the user's storage", async () => {
+        const f = await gluon().documents.createWord({ title: "Page notes", markdown: "# Notes\n\n- one" });
+        assert.deepEqual(f, { key: `${U}/Gluon/Page notes.docx`, filename: "Page notes.docx", folder: "Gluon", size: "DOCX:Page notes".length, indexed: true });
         assert.equal(mem.files.get(f.key)?.toString(), "DOCX:Page notes");
         assert.equal(built[0].markdown, "# Notes\n\n- one");
     });
 
     it("picks a free name instead of overwriting, and honours the folder", async () => {
-        const again = await owl().documents.createWord({ title: "Page notes", markdown: "x" });
+        const again = await gluon().documents.createWord({ title: "Page notes", markdown: "x" });
         assert.equal(again.filename, "Page notes (2).docx");
-        const nested = await owl().documents.createWord({ title: "T", markdown: "x", folder: "Owl Bot/Research", filename: "Summary" });
-        assert.equal(nested.key, `${U}/Owl Bot/Research/Summary.docx`);
+        const nested = await gluon().documents.createWord({ title: "T", markdown: "x", folder: "Gluon/Research", filename: "Summary" });
+        assert.equal(nested.key, `${U}/Gluon/Research/Summary.docx`);
     });
 
     it("keeps the file when indexing fails", async () => {
         indexFails = true;
         try {
-            const f = await owl().documents.createWord({ title: "Unindexed", markdown: "x" });
+            const f = await gluon().documents.createWord({ title: "Unindexed", markdown: "x" });
             assert.equal(f.indexed, false);
             assert.ok(mem.files.has(f.key));
         } finally {
@@ -91,7 +91,7 @@ describe("SDK: Word documents in cloud storage", () => {
     });
 
     it("downloads a saved file by its key", async () => {
-        const { filename, data } = await owl().storage.download(`${U}/Owl Bot/Page notes.docx`);
+        const { filename, data } = await gluon().storage.download(`${U}/Gluon/Page notes.docx`);
         assert.equal(filename, "Page notes.docx");
         assert.equal(Buffer.from(data).toString(), "DOCX:Page notes");
     });
@@ -99,23 +99,23 @@ describe("SDK: Word documents in cloud storage", () => {
     it("refuses bad input, other users' files and missing files", async () => {
         const fails = async (p: Promise<unknown>, status: number, re: RegExp) => {
             const err = await p.then(() => null, (e) => e);
-            assert.ok(err instanceof OwlError, `expected an error, got ${err}`);
+            assert.ok(err instanceof GluonError, `expected an error, got ${err}`);
             assert.equal(err.status, status);
             assert.match(err.message, re);
         };
-        await fails(owl().documents.createWord({ title: "", markdown: "x" }), 400, /title/);
-        await fails(owl().documents.createWord({ title: "T", markdown: " " }), 400, /markdown/);
-        await fails(owl().documents.createWord({ title: "T", markdown: "BAD" }), 400, /no rows/);
-        await fails(owl().documents.createWord({ title: "T", markdown: "x", folder: "../other-user" }), 400, /folder name/);
-        await fails(owl().storage.download("other-user/Owl Bot/x.docx"), 403, /your storage/);
-        await fails(owl().storage.download(`${U}/../other-user/x.docx`), 403, /your storage/);
-        await fails(owl().storage.download(`${U}/Owl Bot/nope.docx`), 404, /No such file/);
-        await fails(new Owl({ apiKey: "sk-owl-v1-wrong", baseUrl: base }).documents.createWord({ title: "T", markdown: "x" }), 401, /API key/);
+        await fails(gluon().documents.createWord({ title: "", markdown: "x" }), 400, /title/);
+        await fails(gluon().documents.createWord({ title: "T", markdown: " " }), 400, /markdown/);
+        await fails(gluon().documents.createWord({ title: "T", markdown: "BAD" }), 400, /no rows/);
+        await fails(gluon().documents.createWord({ title: "T", markdown: "x", folder: "../other-user" }), 400, /folder name/);
+        await fails(gluon().storage.download("other-user/Gluon/x.docx"), 403, /your storage/);
+        await fails(gluon().storage.download(`${U}/../other-user/x.docx`), 403, /your storage/);
+        await fails(gluon().storage.download(`${U}/Gluon/nope.docx`), 404, /No such file/);
+        await fails(new Gluon({ apiKey: "sk-gluon-v1-wrong", baseUrl: base }).documents.createWord({ title: "T", markdown: "x" }), 401, /API key/);
     });
 
     it("cleanFolder", () => {
-        assert.equal(cleanFolder(undefined), "Owl Bot");
-        assert.equal(cleanFolder(" Owl Bot / Notes "), "Owl Bot/Notes");
+        assert.equal(cleanFolder(undefined), "Gluon");
+        assert.equal(cleanFolder(" Gluon / Notes "), "Gluon/Notes");
         assert.throws(() => cleanFolder("a/./b"), /isn't a usable/);
         assert.throws(() => cleanFolder("a/b/c/d/e"), /1 to 4/);
         assert.throws(() => cleanFolder("x<y"), /isn't a usable/);

@@ -25,8 +25,8 @@ export type RunRequest = {
     nativeAgentId?: string;
     // Knowledge-base folder for plain chats (the active team workspace's).
     kbScope?: string;
-    // Set when the chat runs in the Owl Bot desktop app with local commands
-    // switched on (X-Owl-Desktop header). Only a hint: nothing runs without
+    // Set when the chat runs in the Gluon desktop app with local commands
+    // switched on (X-Gluon-Desktop header). Only a hint: nothing runs without
     // the user's approval in the app. `email` is the signed-in user's.
     localCommands?: { email: string | null; platform: string };
     // Opt-in tool packs the user turned on in this chat ("documents").

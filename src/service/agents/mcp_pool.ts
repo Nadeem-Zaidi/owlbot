@@ -43,13 +43,13 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 export async function connectMcp(target: McpTarget): Promise<Client> {
     const url = await assertPublicUrl(target.url);
     const requestInit = { headers: headers(target.token) };
-    const client = new Client({ name: "owlbot", version: "1.0.0" });
+    const client = new Client({ name: "gluon", version: "1.0.0" });
     try {
         await withTimeout(client.connect(new StreamableHTTPClientTransport(url, { requestInit, fetch: publicFetch })), CONNECT_TIMEOUT_MS, "Connecting");
         return client;
     } catch (streamErr) {
         // Older servers only speak SSE.
-        const sseClient = new Client({ name: "owlbot", version: "1.0.0" });
+        const sseClient = new Client({ name: "gluon", version: "1.0.0" });
         try {
             await withTimeout(sseClient.connect(new SSEClientTransport(url, { requestInit, fetch: publicFetch })), CONNECT_TIMEOUT_MS, "Connecting");
             return sseClient;

@@ -1,47 +1,12 @@
-// The Owl Bot mascot, drawn inline (the panel's CSP allows no outside images).
-// `id` keeps gradient ids unique when the owl appears more than once.
-export function owl(size: number, id: string, opts: { blink?: boolean } = {}): string {
-    const g = (n: string) => `${n}-${id}`;
-    return `<svg xmlns="http://www.w3.org/2000/svg" class="owl${opts.blink ? " owl--blink" : ""}" width="${size}" height="${size}" viewBox="0 0 120 120" aria-hidden="true">
-  <defs>
-    <linearGradient id="${g("body")}" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#8b8cf8"/><stop offset="1" stop-color="#5b4fe0"/>
-    </linearGradient>
-    <linearGradient id="${g("wing")}" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#6d62ee"/><stop offset="1" stop-color="#4236c4"/>
-    </linearGradient>
-    <radialGradient id="${g("belly")}" cx=".5" cy=".35" r=".7">
-      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e3e4ff"/>
-    </radialGradient>
-  </defs>
-  <ellipse cx="60" cy="112" rx="30" ry="4.5" fill="#000" opacity=".13"/>
-  <!-- ear tufts -->
-  <path d="M30 34 L22 9 L47 24 Z" fill="url(#${g("body")})"/>
-  <path d="M90 34 L98 9 L73 24 Z" fill="url(#${g("body")})"/>
-  <!-- body -->
-  <path d="M60 16c26 0 40 19 40 45 0 27-17 45-40 45S20 88 20 61c0-26 14-45 40-45z" fill="url(#${g("body")})"/>
-  <!-- wings -->
-  <path d="M22 62c-6 12-3 27 8 35 3-11 3-24-1-35z" fill="url(#${g("wing")})"/>
-  <path d="M98 62c6 12 3 27-8 35-3-11-3-24 1-35z" fill="url(#${g("wing")})"/>
-  <!-- belly with little feathers -->
-  <ellipse cx="60" cy="80" rx="23" ry="21" fill="url(#${g("belly")})"/>
-  <path d="M51 76q3 3 6 0M63 76q3 3 6 0M57 84q3 3 6 0M51 92q3 3 6 0M63 92q3 3 6 0" stroke="#b9bbf5" stroke-width="2" fill="none" stroke-linecap="round"/>
-  <!-- face -->
-  <circle cx="44" cy="50" r="17" fill="#f4f4ff"/>
-  <circle cx="76" cy="50" r="17" fill="#f4f4ff"/>
-  <g class="owl__eyes">
-    <circle cx="45" cy="51" r="10" fill="#1f1b4d"/>
-    <circle cx="75" cy="51" r="10" fill="#1f1b4d"/>
-    <circle cx="48.5" cy="47" r="3.6" fill="#fff"/>
-    <circle cx="78.5" cy="47" r="3.6" fill="#fff"/>
-    <circle cx="42" cy="55" r="1.6" fill="#fff" opacity=".8"/>
-    <circle cx="72" cy="55" r="1.6" fill="#fff" opacity=".8"/>
-  </g>
-  <!-- cheeks and beak -->
-  <ellipse cx="31" cy="63" rx="5" ry="3" fill="#ff8fb1" opacity=".55"/>
-  <ellipse cx="89" cy="63" rx="5" ry="3" fill="#ff8fb1" opacity=".55"/>
-  <path d="M55 61h10l-5 8z" fill="#ffb02e" stroke="#f08c00" stroke-width="1.2" stroke-linejoin="round"/>
-  <!-- feet -->
-  <path d="M48 103q2 5 4 0q2 5 4 0M64 103q2 5 4 0q2 5 4 0" stroke="#ffb02e" stroke-width="3" fill="none" stroke-linecap="round"/>
-</svg>`;
+// The Gluon mark, drawn inline (the panel's CSP allows no outside images):
+// one continuous line loops into a "g" and ends in a glowing node.
+// Under 28px the same drawing with a thicker line.
+// `id` keeps gradient/filter ids unique when the mark appears more than once.
+// flow: a pulse of light runs along the line into the node (thinking, welcome).
+const MARK = "<defs><linearGradient id=\"__ID__a\" x1=\"16\" y1=\"10\" x2=\"40\" y2=\"56\" gradientUnits=\"userSpaceOnUse\"><stop offset=\"0\" stop-color=\"#2EE6C5\"/><stop offset=\".5\" stop-color=\"#22A7E8\"/><stop offset=\"1\" stop-color=\"#2563EB\"/></linearGradient><radialGradient id=\"__ID__n\"><stop offset=\"0\" stop-color=\"#fff\"/><stop offset=\".4\" stop-color=\"#A5F3FC\"/><stop offset=\".7\" stop-color=\"#38BDF8\" stop-opacity=\".45\"/><stop offset=\"1\" stop-color=\"#38BDF8\" stop-opacity=\"0\"/></radialGradient><filter id=\"__ID__s\" x=\"-30%\" y=\"-30%\" width=\"160%\" height=\"160%\"><feGaussianBlur stdDeviation=\"1.6\"/></filter></defs><path d=\"M41.2 11.6 C40.5 12.07 38.91 13.96 37 14.4 C35.09 14.84 32.07 14.03 29.75 14.23 C27.43 14.43 24.82 14.48 23.1 15.6 C21.38 16.72 19.8 19.03 19.44 20.96 C19.08 22.89 19.71 25.56 20.91 27.16 C22.11 28.76 24.59 30.23 26.65 30.57 C28.71 30.91 31.61 30.2 33.3 29.2 C34.99 28.2 36.13 26.55 36.8 24.55 C37.47 22.55 37.2 16.46 37.3 17.2 C37.4 17.94 37.5 25.12 37.4 29 C37.3 32.88 37.45 37.08 36.7 40.5 C35.95 43.92 34.78 47.48 32.9 49.5 C31.02 51.52 27.68 52.68 25.4 52.6 C23.12 52.52 19.77 50.6 19.2 49 C18.63 47.4 20.13 44.47 22 43 C23.87 41.53 27.58 41.1 30.4 40.2 C33.22 39.3 36.53 38.37 38.9 37.6 C41.27 36.83 43.65 35.93 44.6 35.6\" stroke=\"#1D4ED8\" stroke-opacity=\".28\" stroke-width=\"3.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\" filter=\"url(#__ID__s)\" transform=\"translate(0 1.4)\"/><path class=\"gluon__line\" d=\"M41.2 11.6 C40.5 12.07 38.91 13.96 37 14.4 C35.09 14.84 32.07 14.03 29.75 14.23 C27.43 14.43 24.82 14.48 23.1 15.6 C21.38 16.72 19.8 19.03 19.44 20.96 C19.08 22.89 19.71 25.56 20.91 27.16 C22.11 28.76 24.59 30.23 26.65 30.57 C28.71 30.91 31.61 30.2 33.3 29.2 C34.99 28.2 36.13 26.55 36.8 24.55 C37.47 22.55 37.2 16.46 37.3 17.2 C37.4 17.94 37.5 25.12 37.4 29 C37.3 32.88 37.45 37.08 36.7 40.5 C35.95 43.92 34.78 47.48 32.9 49.5 C31.02 51.52 27.68 52.68 25.4 52.6 C23.12 52.52 19.77 50.6 19.2 49 C18.63 47.4 20.13 44.47 22 43 C23.87 41.53 27.58 41.1 30.4 40.2 C33.22 39.3 36.53 38.37 38.9 37.6 C41.27 36.83 43.65 35.93 44.6 35.6\" stroke=\"url(#__ID__a)\" stroke-width=\"3.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path class=\"gluon__pulse\" d=\"M41.2 11.6 C40.5 12.07 38.91 13.96 37 14.4 C35.09 14.84 32.07 14.03 29.75 14.23 C27.43 14.43 24.82 14.48 23.1 15.6 C21.38 16.72 19.8 19.03 19.44 20.96 C19.08 22.89 19.71 25.56 20.91 27.16 C22.11 28.76 24.59 30.23 26.65 30.57 C28.71 30.91 31.61 30.2 33.3 29.2 C34.99 28.2 36.13 26.55 36.8 24.55 C37.47 22.55 37.2 16.46 37.3 17.2 C37.4 17.94 37.5 25.12 37.4 29 C37.3 32.88 37.45 37.08 36.7 40.5 C35.95 43.92 34.78 47.48 32.9 49.5 C31.02 51.52 27.68 52.68 25.4 52.6 C23.12 52.52 19.77 50.6 19.2 49 C18.63 47.4 20.13 44.47 22 43 C23.87 41.53 27.58 41.1 30.4 40.2 C33.22 39.3 36.53 38.37 38.9 37.6 C41.27 36.83 43.65 35.93 44.6 35.6\" pathLength=\"100\" stroke=\"#fff\" stroke-opacity=\"0\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-dasharray=\"10 90\"/><circle class=\"gluon__glow\" cx=\"44.6\" cy=\"35.6\" r=\"6.83\" fill=\"url(#__ID__n)\"/><circle cx=\"44.6\" cy=\"35.6\" r=\"2.42\" fill=\"#fff\" stroke=\"#22D3EE\" stroke-width=\"1.4\"/>";
+const MARK_SMALL = "<defs><linearGradient id=\"__ID__a\" x1=\"16\" y1=\"10\" x2=\"40\" y2=\"56\" gradientUnits=\"userSpaceOnUse\"><stop offset=\"0\" stop-color=\"#2EE6C5\"/><stop offset=\".5\" stop-color=\"#22A7E8\"/><stop offset=\"1\" stop-color=\"#2563EB\"/></linearGradient><radialGradient id=\"__ID__n\"><stop offset=\"0\" stop-color=\"#fff\"/><stop offset=\".4\" stop-color=\"#A5F3FC\"/><stop offset=\".7\" stop-color=\"#38BDF8\" stop-opacity=\".45\"/><stop offset=\"1\" stop-color=\"#38BDF8\" stop-opacity=\"0\"/></radialGradient><filter id=\"__ID__s\" x=\"-30%\" y=\"-30%\" width=\"160%\" height=\"160%\"><feGaussianBlur stdDeviation=\"1.6\"/></filter></defs><path d=\"M41.2 11.6 C40.5 12.07 38.91 13.96 37 14.4 C35.09 14.84 32.07 14.03 29.75 14.23 C27.43 14.43 24.82 14.48 23.1 15.6 C21.38 16.72 19.8 19.03 19.44 20.96 C19.08 22.89 19.71 25.56 20.91 27.16 C22.11 28.76 24.59 30.23 26.65 30.57 C28.71 30.91 31.61 30.2 33.3 29.2 C34.99 28.2 36.13 26.55 36.8 24.55 C37.47 22.55 37.2 16.46 37.3 17.2 C37.4 17.94 37.5 25.12 37.4 29 C37.3 32.88 37.45 37.08 36.7 40.5 C35.95 43.92 34.78 47.48 32.9 49.5 C31.02 51.52 27.68 52.68 25.4 52.6 C23.12 52.52 19.77 50.6 19.2 49 C18.63 47.4 20.13 44.47 22 43 C23.87 41.53 27.58 41.1 30.4 40.2 C33.22 39.3 36.53 38.37 38.9 37.6 C41.27 36.83 43.65 35.93 44.6 35.6\" stroke=\"#1D4ED8\" stroke-opacity=\".28\" stroke-width=\"6.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" filter=\"url(#__ID__s)\" transform=\"translate(0 1.4)\"/><path class=\"gluon__line\" d=\"M41.2 11.6 C40.5 12.07 38.91 13.96 37 14.4 C35.09 14.84 32.07 14.03 29.75 14.23 C27.43 14.43 24.82 14.48 23.1 15.6 C21.38 16.72 19.8 19.03 19.44 20.96 C19.08 22.89 19.71 25.56 20.91 27.16 C22.11 28.76 24.59 30.23 26.65 30.57 C28.71 30.91 31.61 30.2 33.3 29.2 C34.99 28.2 36.13 26.55 36.8 24.55 C37.47 22.55 37.2 16.46 37.3 17.2 C37.4 17.94 37.5 25.12 37.4 29 C37.3 32.88 37.45 37.08 36.7 40.5 C35.95 43.92 34.78 47.48 32.9 49.5 C31.02 51.52 27.68 52.68 25.4 52.6 C23.12 52.52 19.77 50.6 19.2 49 C18.63 47.4 20.13 44.47 22 43 C23.87 41.53 27.58 41.1 30.4 40.2 C33.22 39.3 36.53 38.37 38.9 37.6 C41.27 36.83 43.65 35.93 44.6 35.6\" stroke=\"url(#__ID__a)\" stroke-width=\"6.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path class=\"gluon__pulse\" d=\"M41.2 11.6 C40.5 12.07 38.91 13.96 37 14.4 C35.09 14.84 32.07 14.03 29.75 14.23 C27.43 14.43 24.82 14.48 23.1 15.6 C21.38 16.72 19.8 19.03 19.44 20.96 C19.08 22.89 19.71 25.56 20.91 27.16 C22.11 28.76 24.59 30.23 26.65 30.57 C28.71 30.91 31.61 30.2 33.3 29.2 C34.99 28.2 36.13 26.55 36.8 24.55 C37.47 22.55 37.2 16.46 37.3 17.2 C37.4 17.94 37.5 25.12 37.4 29 C37.3 32.88 37.45 37.08 36.7 40.5 C35.95 43.92 34.78 47.48 32.9 49.5 C31.02 51.52 27.68 52.68 25.4 52.6 C23.12 52.52 19.77 50.6 19.2 49 C18.63 47.4 20.13 44.47 22 43 C23.87 41.53 27.58 41.1 30.4 40.2 C33.22 39.3 36.53 38.37 38.9 37.6 C41.27 36.83 43.65 35.93 44.6 35.6\" pathLength=\"100\" stroke=\"#fff\" stroke-opacity=\"0\" stroke-width=\"2.97\" stroke-linecap=\"round\" stroke-dasharray=\"10 90\"/><circle class=\"gluon__glow\" cx=\"44.6\" cy=\"35.6\" r=\"11.55\" fill=\"url(#__ID__n)\"/><circle cx=\"44.6\" cy=\"35.6\" r=\"4.09\" fill=\"#fff\" stroke=\"#22D3EE\" stroke-width=\"2.38\"/>";
+
+export function gluon(size: number, id: string, opts: { flow?: boolean } = {}): string {
+    const markup = (size < 28 ? MARK_SMALL : MARK).split("__ID__").join(`gl${id}`);
+    return `<svg xmlns="http://www.w3.org/2000/svg" class="gluon${opts.flow ? " gluon--flow" : ""}" width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" aria-hidden="true">${markup}</svg>`;
 }

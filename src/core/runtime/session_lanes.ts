@@ -10,9 +10,16 @@ import { redis } from "../../infra/redis";
 // interleaved. Each session now has a FIFO lane; a turn waits for the one
 // before it.
 //
-// In one process the lane is a promise chain. With REDIS_URL set, the turn
-// also holds a short-lived Redis lock (renewed while it runs), so the rule
-// holds across cluster workers and servers too.
+// In one process the lane is a promise chain. With REDIS_URL set, every turn
+// also takes a numbered place in a shared Redis queue the moment it arrives,
+// and runs only when it reaches the head. That keeps arrival order across
+// cluster workers and servers: A on server 1, B on server 2, then C on
+// server 1 run A, B, C. (A plain lock couldn't: when A let go, C, already
+// waiting on the same server, grabbed it before B's next retry.)
+//
+// Each place has a heartbeat key, refreshed while waiting and while running.
+// A place whose heartbeat expired (crashed server, abandoned request) is
+// dropped when it reaches the head, so it can't block the chat.
 
 export class LaneFullError extends Error {
     constructor(public readonly waiting: number) {
@@ -33,16 +40,61 @@ type LaneOptions = {
     cap?: number;
     // Give up waiting after this long.
     maxWaitMs?: number;
-    // Redis lock lifetime; renewed every third of it while the turn runs, so
-    // a crashed process frees the chat within this time.
+    // Heartbeat lifetime of a queue place; refreshed while waiting and every
+    // third of it while running, so a crashed process frees the chat within
+    // this time.
     lockTtlMs?: number;
+    // How often a waiting turn checks the shared queue (ms): the slowest.
+    pollMaxMs?: number;
     redis?: () => Redis | null;
 };
 
-const LOCK_PREFIX = "owl:lane:";
-// Delete the lock only if we still own it.
-const RELEASE_SCRIPT = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`;
-const RENEW_SCRIPT = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end`;
+// Keys share a {hash tag} so the scripts stay in one slot on Redis Cluster.
+const laneKeys = (sessionId: string) => {
+    const base = `gluon:lane:{${sessionId}}`;
+    return { seq: `${base}:seq`, queue: `${base}:q`, alive: `${base}:alive:` };
+};
+
+// KEYS: seq, queue. ARGV: token, alive prefix, heartbeat ttl ms, idle ms.
+// Take the next number and join the queue with it.
+const JOIN_SCRIPT = `
+local t = redis.call("incr", KEYS[1])
+redis.call("zadd", KEYS[2], t, ARGV[1])
+redis.call("set", ARGV[2] .. ARGV[1], "1", "PX", ARGV[3])
+redis.call("pexpire", KEYS[1], ARGV[4])
+redis.call("pexpire", KEYS[2], ARGV[4])
+return t`;
+
+// Refresh our heartbeat, drop dead places at the head, and return how many
+// places are ahead of ours (0: our turn). -1: our place is gone.
+const TRY_SCRIPT = `
+if not redis.call("zscore", KEYS[2], ARGV[1]) then return -1 end
+redis.call("set", ARGV[2] .. ARGV[1], "1", "PX", ARGV[3])
+redis.call("pexpire", KEYS[1], ARGV[4])
+redis.call("pexpire", KEYS[2], ARGV[4])
+while true do
+  local head = redis.call("zrange", KEYS[2], 0, 0)[1]
+  if head == ARGV[1] then return 0 end
+  if redis.call("exists", ARGV[2] .. head) == 1 then break end
+  redis.call("zrem", KEYS[2], head)
+end
+return redis.call("zrank", KEYS[2], ARGV[1])`;
+
+// While running: keep our place (and the queue) alive. 0: we lost it.
+const RENEW_SCRIPT = `
+if not redis.call("zscore", KEYS[2], ARGV[1]) then return 0 end
+redis.call("set", ARGV[2] .. ARGV[1], "1", "PX", ARGV[3])
+redis.call("pexpire", KEYS[1], ARGV[4])
+redis.call("pexpire", KEYS[2], ARGV[4])
+return 1`;
+
+// Give our place up.
+const LEAVE_SCRIPT = `
+redis.call("zrem", KEYS[2], ARGV[1])
+redis.call("del", ARGV[2] .. ARGV[1])
+return 1`;
+
+type Place = { r: Redis; keys: ReturnType<typeof laneKeys>; token: string };
 
 export class SessionLanes {
     private tails = new Map<string, Promise<void>>();
@@ -50,6 +102,7 @@ export class SessionLanes {
     private readonly cap: number;
     private readonly maxWaitMs: number;
     private readonly lockTtlMs: number;
+    private readonly pollMaxMs: number;
     private readonly getRedis: () => Redis | null;
     private redisWarned = false;
 
@@ -57,6 +110,7 @@ export class SessionLanes {
         this.cap = opts.cap ?? 20;
         this.maxWaitMs = opts.maxWaitMs ?? 10 * 60_000;
         this.lockTtlMs = opts.lockTtlMs ?? 30_000;
+        this.pollMaxMs = opts.pollMaxMs ?? 250;
         this.getRedis = opts.redis ?? redis;
     }
 
@@ -91,10 +145,20 @@ export class SessionLanes {
             if (this.tails.get(sessionId) === tail) this.tails.delete(sessionId);
         };
 
+        // Take a place in the shared queue now, before any waiting, so the
+        // order is the order turns arrived in, whichever server got them.
+        // (No await before this: same-process turns join in call order.)
+        const place = this.join(sessionId);
+        const deadline = Date.now() + this.maxWaitMs;
+
         try {
             if (ahead > 0) onQueued?.(ahead);
-            await waitFor(previous, signal, this.maxWaitMs);
-            const unlockRedis = await this.lockRedis(sessionId, signal);
+            const joined = await place;
+            // With Redis the shared queue orders this process's turns too (and
+            // its polling keeps our heartbeat fresh), so we don't also wait on
+            // the local chain. Without Redis, the local chain is the lane.
+            if (!joined) await waitFor(previous, signal, Math.max(0, deadline - Date.now()));
+            const unlockRedis = await this.waitTurn(joined, signal, deadline, ahead > 0 ? undefined : onQueued);
             let released = false;
             return () => {
                 if (released) return;
@@ -103,42 +167,88 @@ export class SessionLanes {
                 finish();
             };
         } catch (err) {
+            void place.then((p) => p && this.leave(p));
             finish();
             throw err;
         }
     }
 
     // Cross-process part. No Redis (or Redis down) → in-process only.
-    private async lockRedis(sessionId: string, signal?: AbortSignal): Promise<() => void> {
+    private join(sessionId: string): Promise<Place | null> {
         const r = this.getRedis();
-        if (!r) return () => {};
-        const key = LOCK_PREFIX + sessionId;
+        if (!r) return Promise.resolve(null);
+        const keys = laneKeys(sessionId);
         const token = randomUUID();
-        const deadline = Date.now() + this.maxWaitMs;
-        let delay = 100;
+        return this.joinWith({ r, keys, token });
+    }
+
+    private joinWith(place: Place): Promise<Place | null> {
+        const { r, keys, token } = place;
+        return r.eval(JOIN_SCRIPT, 2, keys.seq, keys.queue, token, keys.alive, String(this.lockTtlMs), String(this.idleMs()))
+            .then(() => place, (err) => { this.warnRedis(err); return null; });
+    }
+
+    // Waits until our place reaches the head of the shared queue.
+    private async waitTurn(place: Place | null, signal: AbortSignal | undefined, deadline: number, onQueued?: (ahead: number) => void): Promise<() => void> {
+        if (!place) return () => {};
+        const { r, keys, token } = place;
+        const args = [keys.alive, String(this.lockTtlMs), String(this.idleMs())];
+        let delay = 25;
+        let reported = false;
         try {
-            while (!(await r.set(key, token, "PX", this.lockTtlMs, "NX"))) {
+            for (;;) {
+                const ahead = Number(await r.eval(TRY_SCRIPT, 2, keys.seq, keys.queue, token, ...args));
+                if (ahead === 0) break;
+                if (ahead < 0) {
+                    // Our heartbeat lapsed (this process stalled for longer than
+                    // the ttl) and the place was dropped: queue again at the back.
+                    console.warn(`[runtime] chat lane place expired while waiting; queuing again`);
+                    if (!(await this.joinWith(place))) return () => {};
+                    continue;
+                }
+                if (!reported) { reported = true; onQueued?.(ahead); }
                 if (signal?.aborted) throw abortError();
                 if (Date.now() > deadline) throw new LaneTimeoutError();
+                // The order is fixed by the queue; polling only sets how soon
+                // we notice our turn.
                 await sleep(delay, signal);
-                delay = Math.min(1000, delay * 2);
+                delay = Math.min(this.pollMaxMs, delay * 2);
             }
         } catch (err) {
+            void this.leave(place);
             if (err instanceof LaneTimeoutError || isAbort(err)) throw err;
-            if (!this.redisWarned) {
-                this.redisWarned = true;
-                console.warn(`[runtime] Redis lock unavailable (${err instanceof Error ? err.message : err}); chats are serialized per process only`);
-            }
+            this.warnRedis(err);
             return () => {};
         }
+        let lostWarned = false;
         const renew = setInterval(() => {
-            r.eval(RENEW_SCRIPT, 1, key, token, String(this.lockTtlMs)).catch(() => {});
+            r.eval(RENEW_SCRIPT, 2, keys.seq, keys.queue, token, ...args).then((ok) => {
+                if (Number(ok) === 0 && !lostWarned) {
+                    lostWarned = true;
+                    console.warn(`[runtime] chat lane place lost while running (heartbeat lapsed); the next turn may overlap this one`);
+                }
+            }, () => {});
         }, Math.max(100, Math.floor(this.lockTtlMs / 3)));
         renew.unref?.();
         return () => {
             clearInterval(renew);
-            r.eval(RELEASE_SCRIPT, 1, key, token).catch(() => {});
+            void this.leave(place);
         };
+    }
+
+    private leave({ r, keys, token }: Place): Promise<void> {
+        return r.eval(LEAVE_SCRIPT, 2, keys.seq, keys.queue, token, keys.alive).then(() => {}, () => {});
+    }
+
+    // Queue keys outlive any wait or heartbeat, then vanish once a chat is idle.
+    private idleMs(): number {
+        return this.maxWaitMs + this.lockTtlMs * 4;
+    }
+
+    private warnRedis(err: unknown): void {
+        if (this.redisWarned) return;
+        this.redisWarned = true;
+        console.warn(`[runtime] Redis lane queue unavailable (${err instanceof Error ? err.message : err}); chats are serialized per process only`);
     }
 }
 

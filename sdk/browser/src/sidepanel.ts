@@ -1,8 +1,8 @@
-// The side panel: reads the page in the active tab, asks Owl Bot what to
+// The side panel: reads the page in the active tab, asks Gluon what to
 // highlight, draws the highlights, and turns the page into Word documents
-// saved to the user's Owl Bot storage.
-import { Owl, OwlError, type LocalTools, type StoredFile } from "../../typescript/src/index";
-import { owl } from "./owl";
+// saved to the user's Gluon storage.
+import { Gluon, GluonError, type LocalTools, type StoredFile } from "../../typescript/src/index";
+import { gluon } from "./gluon";
 import type { HighlightItem, HighlightResult, PageText, ToContent, ToPanel } from "./protocol";
 import { loadSettings, originOf, readable, saveSettings, type Settings } from "./settings";
 
@@ -29,7 +29,7 @@ type TabState = {
 
 // ── state ────────────────────────────────────────────────────────────
 let settings: Settings;
-let client: Owl;
+let client: Gluon;
 let tab: chrome.tabs.Tab | null = null;
 const tabs = new Map<number, TabState>();
 let busy: { kind: "highlight" | "document"; abort: AbortController; status: string } | null = null;
@@ -115,19 +115,19 @@ async function refreshTab() {
     render();
 }
 
-// ── talking to Owl Bot ───────────────────────────────────────────────
+// ── talking to Gluon ───────────────────────────────────────────────
 function newClient() {
-    client = new Owl({ apiKey: settings.apiKey, baseUrl: settings.serverUrl.replace(/\/+$/, "") });
+    client = new Gluon({ apiKey: settings.apiKey, baseUrl: settings.serverUrl.replace(/\/+$/, "") });
 }
 
 const friendly = (err: unknown): string => {
     if ((err as Error)?.name === "AbortError") return "";
-    if (err instanceof OwlError) {
-        if (err.status === 401) return "Owl Bot didn't accept the API key. Check it in Settings.";
+    if (err instanceof GluonError) {
+        if (err.status === 401) return "Gluon didn't accept the API key. Check it in Settings.";
         return err.message;
     }
     const msg = String((err as Error)?.message ?? err);
-    if (/Failed to fetch|NetworkError/i.test(msg)) return `Couldn't reach Owl Bot at ${settings.serverUrl}. Is the server running, and allowed in Settings?`;
+    if (/Failed to fetch|NetworkError/i.test(msg)) return `Couldn't reach Gluon at ${settings.serverUrl}. Is the server running, and allowed in Settings?`;
     return msg;
 };
 
@@ -175,7 +175,7 @@ async function runHighlight(mode: "attention" | "custom", instruction = "") {
         await toPage({ type: "clear" });
         Object.assign(state, { labels: mode === "attention" ? ATTENTION.map((a) => a.label) : [], colors: mode === "attention" ? ATTENTION.map((a) => a.color) : [], items: [], summary: "", missing: 0 });
         const page = await toPage<PageText>({ type: "extract" });
-        if (!page.blocks.length) throw new Error("This page has no text Owl Bot can read.");
+        if (!page.blocks.length) throw new Error("This page has no text Gluon can read.");
 
         const labelOf = (raw: unknown) => {
             if (mode === "attention") {
@@ -271,7 +271,7 @@ async function clearHighlights() {
 }
 
 // ── Word documents ───────────────────────────────────────────────────
-const cleanName = (s: string) => s.replace(/[\\/:*?"<>|#%{}~]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "Owl Bot notes";
+const cleanName = (s: string) => s.replace(/[\\/:*?"<>|#%{}~]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "Gluon notes";
 const today = () => new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 
 function notesMarkdown(page: { title: string; url: string }, s: TabState): string {
@@ -291,8 +291,8 @@ async function createDocument(form: { title: string; folder: string; instruction
     if (busy || !tab?.id) return;
     const state = stateFor(tab);
     const abort = new AbortController();
-    const title = form.title.trim() || cleanName(tab.title ?? "Owl Bot notes");
-    const folder = form.folder.trim() || settings.folder || "Owl Bot";
+    const title = form.title.trim() || cleanName(tab.title ?? "Gluon notes");
+    const folder = form.folder.trim() || settings.folder || "Gluon";
     busy = { kind: "document", abort, status: docKind === "notes" ? "Saving your notes…" : "Reading the page…" };
     error = "";
     render();
@@ -302,9 +302,9 @@ async function createDocument(form: { title: string; folder: string; instruction
             if (!state.items.length) throw new Error("Highlight the page first, or pick another kind of document.");
             markdown = notesMarkdown({ title: tab.title ?? "", url: tab.url ?? "" }, state);
         } else {
-            if (!(await inject())) throw new Error("Owl Bot needs access to this page first.");
+            if (!(await inject())) throw new Error("Gluon needs access to this page first.");
             const page = await toPage<PageText>({ type: "extract" });
-            if (!page.blocks.length) throw new Error("This page has no text Owl Bot can read.");
+            if (!page.blocks.length) throw new Error("This page has no text Gluon can read.");
             const want = docKind === "summary"
                 ? "Write a clear, well-organised summary of this page: a short overview paragraph, then sections with headings for the main topics, with bullet points for the details that matter (facts, numbers, dates, steps, warnings)."
                 : form.instruction.trim();
@@ -351,14 +351,14 @@ function header(): HTMLElement {
         view === "settings"
             ? h("button", { class: "icon_btn", title: "Back", onclick: () => { view = "main"; render(); } }, icon(ICONS.back))
             : null,
-        h("div", { class: "brand", html: owl(26, "hdr") + "<span>Owl Bot</span>" }),
+        h("div", { class: "brand", html: gluon(26, "hdr") + "<span>Gluon</span>" }),
         view === "main" ? h("button", { class: "icon_btn", title: "Settings", onclick: () => { view = "settings"; render(); } }, icon(ICONS.gear)) : null,
     );
 }
 
 function settingsView(): HTMLElement {
     const server = h("input", { type: "url", value: settings.serverUrl, placeholder: "http://localhost:3000", spellcheck: "false" });
-    const key = h("input", { type: "password", value: settings.apiKey, placeholder: "sk-owl-…", autocomplete: "off", spellcheck: "false" });
+    const key = h("input", { type: "password", value: settings.apiKey, placeholder: "sk-gluon-…", autocomplete: "off", spellcheck: "false" });
     const appUrl = h("input", { type: "url", value: settings.appUrl, placeholder: "http://localhost:5173", spellcheck: "false" });
     const note = h("p", { class: "note" });
     const save = async () => {
@@ -366,7 +366,7 @@ function settingsView(): HTMLElement {
         if (!origin) { note.textContent = "The server address must start with http:// or https://."; note.className = "note bad"; return; }
         // Asked first, while the click still counts as the user's.
         const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
-        if (!granted) { note.textContent = "Owl Bot needs permission to talk to your server."; note.className = "note bad"; return; }
+        if (!granted) { note.textContent = "Gluon needs permission to talk to your server."; note.className = "note bad"; return; }
         settings = { ...settings, serverUrl: server.value.trim().replace(/\/+$/, ""), apiKey: key.value.trim(), appUrl: appUrl.value.trim().replace(/\/+$/, "") || settings.appUrl };
         await saveSettings(settings);
         newClient();
@@ -384,9 +384,9 @@ function settingsView(): HTMLElement {
         }
     };
     return h("section", { class: "card settings" },
-        h("h2", {}, "Connect to Owl Bot"),
+        h("h2", {}, "Connect to Gluon"),
         h("label", {}, "Server", server),
-        h("label", {}, "API key", key, h("small", {}, "Create one in Owl Bot → Developer API. It stays on this computer.")),
+        h("label", {}, "API key", key, h("small", {}, "Create one in Gluon → Developer API. It stays on this computer.")),
         h("label", {}, "Web app", appUrl, h("small", {}, "Used for “Open Storage”.")),
         h("button", { class: "primary", onclick: save }, "Save and connect"),
         note,
@@ -396,9 +396,9 @@ function settingsView(): HTMLElement {
 function pageCard(): HTMLElement {
     const host = tab?.url ? (() => { try { return new URL(tab!.url!).host; } catch { return ""; } })() : "";
     const body: Child[] = [];
-    if (access === "restricted") body.push(h("p", { class: "muted" }, "Owl Bot can't read this kind of page (browser pages, extension stores and local files). Open a website to start."));
+    if (access === "restricted") body.push(h("p", { class: "muted" }, "Gluon can't read this kind of page (browser pages, extension stores and local files). Open a website to start."));
     else if (access === "needed") body.push(
-        h("p", { class: "muted" }, "Owl Bot needs your permission to read this site."),
+        h("p", { class: "muted" }, "Gluon needs your permission to read this site."),
         h("button", { class: "secondary", onclick: allowSite }, icon(ICONS.lock), `Allow on ${host}`),
     );
     return h("section", { class: "page" },
@@ -470,12 +470,12 @@ function documentCard(state: TabState | null): HTMLElement {
     const running = busy?.kind === "document";
     const disabled = !!busy || access === "restricted";
     const kinds: [typeof docKind, string, string][] = [
-        ["summary", "Summary of this page", "Owl Bot writes a structured summary."],
+        ["summary", "Summary of this page", "Gluon writes a structured summary."],
         ["notes", "My highlights as notes", state?.items.length ? `${state.items.length} highlights, grouped.` : "Highlight the page first."],
         ["custom", "Something else", "Describe the document you want."],
     ];
     const title = h("input", { "data-key": "title", type: "text", value: state?.docTitle ?? "", placeholder: "Document title", disabled, oninput: (e: Event) => { if (state) state.docTitle = (e.target as HTMLInputElement).value; } });
-    const folder = h("input", { "data-key": "folder", type: "text", value: draft.folder || settings.folder, placeholder: "Owl Bot", disabled, oninput: (e: Event) => { draft.folder = (e.target as HTMLInputElement).value; } });
+    const folder = h("input", { "data-key": "folder", type: "text", value: draft.folder || settings.folder, placeholder: "Gluon", disabled, oninput: (e: Event) => { draft.folder = (e.target as HTMLInputElement).value; } });
     const instruction = h("textarea", { "data-key": "instruction", rows: "3", value: draft.instruction, placeholder: "e.g. “a checklist of the steps, with the requirements for each”", disabled, oninput: (e: Event) => { draft.instruction = (e.target as HTMLTextAreaElement).value; } });
 
     const saved = state?.doc;
@@ -513,7 +513,7 @@ function render() {
     const caret = key ? [focused!.selectionStart, focused!.selectionEnd] : null;
     app.replaceChildren(header());
     if (view === "settings" || !settings.apiKey) {
-        if (!settings.apiKey && view === "main") app.append(h("div", { class: "welcome", html: owl(72, "welcome", { blink: true }) }, h("h1", {}, "Hoo's reading?"), h("p", { class: "muted" }, "Owl Bot highlights what needs your attention on any page, and turns pages into Word documents in your storage.")));
+        if (!settings.apiKey && view === "main") app.append(h("div", { class: "welcome", html: gluon(72, "welcome", { flow: true }) }, h("h1", {}, "Ready to read with you"), h("p", { class: "muted" }, "Gluon highlights what needs your attention on any page, and turns pages into Word documents in your storage.")));
         app.append(settingsView());
         return;
     }

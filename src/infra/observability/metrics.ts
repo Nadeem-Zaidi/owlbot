@@ -102,31 +102,31 @@ const SECONDS = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300];
 
 // ── the app's metrics ──
 export const metrics = {
-    httpRequests: register(new Counter("owl_http_requests_total", "HTTP requests by route and status class")),
-    httpDuration: register(new Histogram("owl_http_request_duration_seconds", "HTTP request duration (streams: until the stream ends)", SECONDS)),
-    turns: register(new Counter("owl_turns_total", "Chat turns by channel, target (chat/agent/native) and outcome")),
-    turnDuration: register(new Histogram("owl_turn_duration_seconds", "Chat turn duration, from start to last chunk", SECONDS)),
-    laneWait: register(new Histogram("owl_turn_queue_wait_seconds", "Time a turn waited behind an earlier turn in the same chat", SECONDS)),
-    laneRejected: register(new Counter("owl_turn_queue_rejected_total", "Turns rejected because the chat's queue was full or waited too long")),
-    llmTokens: register(new Counter("owl_llm_tokens_total", "Model tokens by provider, kind (chat/title/compaction), direction and BYOK")),
-    llmErrors: register(new Counter("owl_llm_errors_total", "Model errors reported in turns, by provider and code")),
-    compactions: register(new Counter("owl_context_compactions_total", "Context engine summaries of older messages, by outcome")),
-    memorySaves: register(new Counter("owl_memory_saves_total", "Memories saved from chats, by result")),
-    channelMessages: register(new Counter("owl_channel_messages_total", "Messages on messaging apps, by channel and direction")),
-    eventsPublished: register(new Counter("owl_events_published_total", "Live events published, by type")),
-    skillLoads: register(new Counter("owl_skill_loads_total", "Skills loaded by the assistant")),
-    autoRoutes: register(new Counter("owl_auto_routes_total", "Auto mode decisions, by route and how they were made (rule/model/fallback/forced)")),
-    autoFallbacks: register(new Counter("owl_auto_fallbacks_total", "Auto mode answers moved to the next model after a failure, by provider and code")),
-    flowNodes: register(new Counter("owl_flow_nodes_total", "Workflow nodes executed, by type and outcome")),
+    httpRequests: register(new Counter("gluon_http_requests_total", "HTTP requests by route and status class")),
+    httpDuration: register(new Histogram("gluon_http_request_duration_seconds", "HTTP request duration (streams: until the stream ends)", SECONDS)),
+    turns: register(new Counter("gluon_turns_total", "Chat turns by channel, target (chat/agent/native) and outcome")),
+    turnDuration: register(new Histogram("gluon_turn_duration_seconds", "Chat turn duration, from start to last chunk", SECONDS)),
+    laneWait: register(new Histogram("gluon_turn_queue_wait_seconds", "Time a turn waited behind an earlier turn in the same chat", SECONDS)),
+    laneRejected: register(new Counter("gluon_turn_queue_rejected_total", "Turns rejected because the chat's queue was full or waited too long")),
+    llmTokens: register(new Counter("gluon_llm_tokens_total", "Model tokens by provider, kind (chat/title/compaction), direction and BYOK")),
+    llmErrors: register(new Counter("gluon_llm_errors_total", "Model errors reported in turns, by provider and code")),
+    compactions: register(new Counter("gluon_context_compactions_total", "Context engine summaries of older messages, by outcome")),
+    memorySaves: register(new Counter("gluon_memory_saves_total", "Memories saved from chats, by result")),
+    channelMessages: register(new Counter("gluon_channel_messages_total", "Messages on messaging apps, by channel and direction")),
+    eventsPublished: register(new Counter("gluon_events_published_total", "Live events published, by type")),
+    skillLoads: register(new Counter("gluon_skill_loads_total", "Skills loaded by the assistant")),
+    autoRoutes: register(new Counter("gluon_auto_routes_total", "Auto mode decisions, by route and how they were made (rule/model/fallback/forced)")),
+    autoFallbacks: register(new Counter("gluon_auto_fallbacks_total", "Auto mode answers moved to the next model after a failure, by provider and code")),
+    flowNodes: register(new Counter("gluon_flow_nodes_total", "Workflow nodes executed, by type and outcome")),
 };
 
 // ── process ──
 const loopDelay = monitorEventLoopDelay({ resolution: 20 });
 loopDelay.enable();
-registerGauge("owl_process_resident_memory_bytes", "Resident memory", () => process.memoryUsage().rss);
-registerGauge("owl_process_heap_used_bytes", "V8 heap in use", () => process.memoryUsage().heapUsed);
-registerGauge("owl_process_uptime_seconds", "Process uptime", () => Math.round(process.uptime()));
-registerGauge("owl_event_loop_delay_p99_seconds", "Event loop delay (99th percentile since the last scrape)", () => {
+registerGauge("gluon_process_resident_memory_bytes", "Resident memory", () => process.memoryUsage().rss);
+registerGauge("gluon_process_heap_used_bytes", "V8 heap in use", () => process.memoryUsage().heapUsed);
+registerGauge("gluon_process_uptime_seconds", "Process uptime", () => Math.round(process.uptime()));
+registerGauge("gluon_event_loop_delay_p99_seconds", "Event loop delay (99th percentile since the last scrape)", () => {
     const v = loopDelay.percentile(99) / 1e9;
     loopDelay.reset();
     return v;

@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: owlbot-app
+    container_name: gluon-app
     restart: unless-stopped
     env_file:
       - .env
@@ -32,9 +32,9 @@ services:
 
   grpc:
     build:
-      context: ../owlbot_grpc
+      context: ../gluon_grpc
       dockerfile: Dockerfile
-    container_name: owlbot-grpc
+    container_name: gluon-grpc
     restart: unless-stopped
     # internal only — the "app" service is the sole caller
     expose:
@@ -50,7 +50,7 @@ services:
         # ("/api") that nginx (see that project's nginx.conf) proxies to "app"
         - VITE_API_URL=${VITE_API_URL:-/api}
         - VITE_FIREBASECONFIG_API=${VITE_FIREBASECONFIG_API}
-    container_name: owlbot-frontend
+    container_name: gluon-frontend
     restart: unless-stopped
     ports:
       - "80:80"
@@ -59,7 +59,7 @@ services:
 
   postgres:
     image: pgvector/pgvector:pg16
-    container_name: owlbot-postgres
+    container_name: gluon-postgres
     restart: unless-stopped
     env_file:
       - .env
@@ -84,7 +84,7 @@ services:
 
   qdrant:
     image: qdrant/qdrant:latest
-    container_name: owlbot-qdrant
+    container_name: gluon-qdrant
     restart: unless-stopped
     volumes:
       - qdrant_data:/qdrant/storage
@@ -95,7 +95,7 @@ services:
 
 networks:
   default:
-    name: owlbot-net
+    name: gluon-net
 
 volumes:
   pgdata:

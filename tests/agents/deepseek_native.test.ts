@@ -175,8 +175,8 @@ describe("linking agents from a provider's console", () => {
         await assert.rejects(svc.importAgent("u", OWNER, { provider: "anthropic", remote_agent_id: "agent_123" }), /already linked/);
     });
 
-    it("refuses agents Owl Bot made for users, archived ones, and bad ids", async () => {
-        await assert.rejects(setup({ metadata: { app: "owlbot" } }).svc.importAgent("u", OWNER, { provider: "anthropic", remote_agent_id: "agent_1" }), /created by Owl Bot/);
+    it("refuses agents Gluon made for users, archived ones, and bad ids", async () => {
+        await assert.rejects(setup({ metadata: { app: "gluon" } }).svc.importAgent("u", OWNER, { provider: "anthropic", remote_agent_id: "agent_1" }), /created by Gluon/);
         await assert.rejects(setup({ archived: true }).svc.importAgent("u", OWNER, { provider: "anthropic", remote_agent_id: "agent_1" }), /archived/);
         await assert.rejects(setup().svc.importAgent("u", OWNER, { provider: "anthropic", remote_agent_id: "../agents" }), /doesn't look like an agent ID/);
     });

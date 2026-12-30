@@ -20,6 +20,9 @@ export function createBillingRouter(billing: BillingService): Router {
     r.get("/", h(async (req, res) => res.json(await billing.overview(uid(req), req.user?.email))));
     r.post("/topup", h(async (req, res) => res.json(await billing.startTopup(uid(req), req.user?.email, req.body?.usd))));
     r.post("/verify", h(async (req, res) => res.json(await billing.verifyTopup(uid(req), req.body))));
+    r.post("/plan", h(async (req, res) => res.json(await billing.startPlan(uid(req), req.user?.email))));
+    r.post("/plan/verify", h(async (req, res) => res.json(await billing.verifyPlan(uid(req), req.body))));
+    r.post("/plan/cancel", h(async (req, res) => res.json(await billing.cancelPlan(uid(req)))));
     return r;
 }
 

@@ -5,9 +5,9 @@
     --muted: #6b6b78;
     --line: #e6e6ee;
     --field: #fbfbfd;
-    --brand: #5b5bd6;
-    --brand-grad: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
-    --brand-soft: rgba(99, 102, 241, .1);
+    --brand: #2563eb;
+    --brand-grad: linear-gradient(135deg, #2ee6c5 0%, #22a7e8 50%, #2563eb 100%);
+    --brand-soft: rgba(37, 99, 235, .12);
     --bad: #c2373a;
     --bad-soft: rgba(220, 60, 60, .08);
     --good: #1f8a50;
@@ -201,3 +201,11 @@ label small { font-weight: 400; }
     border: 1px solid var(--line); border-radius: 7px;
     background: var(--card); color: var(--ink); font: inherit; cursor: pointer;
 }
+
+/* the Gluon mark: a pulse of light runs along the line into the node */
+.gluon { overflow: visible; }
+.gluon--flow .gluon__pulse { stroke-opacity: .9; animation: gluon-pulse 1.4s cubic-bezier(.45, 0, .55, 1) infinite; }
+.gluon--flow .gluon__glow { transform-box: fill-box; transform-origin: center; animation: gluon-core 1.4s ease-in-out infinite; }
+@keyframes gluon-pulse { from { stroke-dashoffset: 10; } to { stroke-dashoffset: -90; } }
+@keyframes gluon-core { 0%, 100% { transform: scale(.85); opacity: .75; } 70% { transform: scale(1.15); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .gluon--flow .gluon__pulse { animation: none; stroke-opacity: 0; } .gluon--flow .gluon__glow { animation: none; } }

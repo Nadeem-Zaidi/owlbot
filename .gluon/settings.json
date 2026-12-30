@@ -1,0 +1,5 @@
+{
+  "allow": [
+    "node -r ts-node/register/transpile-only --test tests/runtime/session_lanes.test.ts"
+  ]
+}

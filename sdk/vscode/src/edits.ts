@@ -4,8 +4,8 @@ import * as vscode from "vscode";
 // Edits the agent wants to make, shown as VS Code diffs (the file as it is ↔
 // the proposed file), and written through the editor so Ctrl+Z works.
 
-export const PROPOSED = "owlbot-proposed";
-export const ORIGINAL = "owlbot-original";
+export const PROPOSED = "gluon-proposed";
+export const ORIGINAL = "gluon-original";
 
 const samePath = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
 
@@ -45,8 +45,8 @@ export class EditReview {
         this.docs.put(original, before);
         this.docs.put(proposed, after);
         this.open.set(id, { original, proposed });
-        await vscode.commands.executeCommand("setContext", "owlbot.reviewing", true);
-        await vscode.commands.executeCommand("vscode.diff", original, proposed, `${rel} ↔ Owl Bot's change`, { preview: true, preserveFocus: false });
+        await vscode.commands.executeCommand("setContext", "gluon.reviewing", true);
+        await vscode.commands.executeCommand("vscode.diff", original, proposed, `${rel} ↔ Gluon's change`, { preview: true, preserveFocus: false });
     }
 
     // The review the focused diff editor belongs to.
@@ -65,7 +65,18 @@ export class EditReview {
         if (tabs.length) await vscode.window.tabGroups.close(tabs, true);
         this.docs.drop(r.original);
         this.docs.drop(r.proposed);
-        if (!this.open.size) await vscode.commands.executeCommand("setContext", "owlbot.reviewing", false);
+        if (!this.open.size) await vscode.commands.executeCommand("setContext", "gluon.reviewing", false);
+    }
+
+    // After an answer: the file as it was before the answer ↔ the file now.
+    async showChange(turn: number, file: string, before: string | null, root: string) {
+        const rel = path.relative(root, file).split(path.sep).join("/");
+        const original = vscode.Uri.from({ scheme: ORIGINAL, path: `/turn-${turn}/${path.basename(file)}` });
+        this.docs.put(original, before ?? "");
+        const now = vscode.Uri.file(file);
+        const exists = await vscode.workspace.fs.stat(now).then(() => true, () => false);
+        if (!exists) { void vscode.window.showInformationMessage(`${rel} doesn't exist any more.`); return; }
+        await vscode.commands.executeCommand("vscode.diff", original, now, `${rel} — before ↔ now${before === null ? " (new file)" : ""}`, { preview: true });
     }
 
     async closeAll() {
@@ -82,6 +93,14 @@ export class Checkpoints {
         if (!files) this.turns.set(turn, (files = new Map()));
         // Keep the state from before the turn's first change to the file.
         if (![...files.keys()].some((f) => samePath(f, file))) files.set(file, before);
+    }
+
+    // The file before the turn changed it (null: it was new; undefined: not changed).
+    before(turn: number, file: string): string | null | undefined {
+        const files = this.turns.get(turn);
+        if (!files) return undefined;
+        for (const [f, b] of files) if (samePath(f, file)) return b;
+        return undefined;
     }
 
     files(turn: number): string[] {

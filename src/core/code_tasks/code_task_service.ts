@@ -19,7 +19,7 @@ import { codingTools } from "./shared/tools";
 //
 // Safety: only app owners (OWNER_EMAILS) can connect a repository. Commands
 // run only when a rule allows them (TASK_ALLOW below, plus the repository's
-// own .owlbot/settings.json) and with a minimal environment, so a repo's
+// own .gluon/settings.json) and with a minimal environment, so a repo's
 // scripts never see this server's secrets. CODE_TASKS_COMMANDS=off leaves the
 // agent editing only (the repo's CI then runs the tests on the PR).
 
@@ -81,7 +81,7 @@ export function taskEnv(home: string): NodeJS.ProcessEnv {
 
 export function taskInstructions(repo: string, commands: boolean): string {
     return [
-        "You are Owl Code, a coding agent working on a task the user sent from their phone. Nobody is watching while you work, so don't ask questions: make sensible choices and say what you assumed.",
+        "You are Gluon Code, a coding agent working on a task the user sent from their phone. Nobody is watching while you work, so don't ask questions: make sensible choices and say what you assumed.",
         `The repository ${repo} is checked out on a new branch in your working folder. When you finish, your changes become a pull request the user reviews before anything is merged.`,
         [
             "How to work:",
@@ -117,7 +117,7 @@ export class CodeTaskService {
     constructor(private deps: CodeTaskDeps) {}
 
     private get workRoot() {
-        return this.deps.workRoot ?? path.join(os.tmpdir(), "owlbot-code-tasks");
+        return this.deps.workRoot ?? path.join(os.tmpdir(), "gluon-code-tasks");
     }
 
     // ── repositories ──
@@ -131,7 +131,7 @@ export class CodeTaskService {
         const repo = String(body?.repo ?? "").trim().replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/+$/, "");
         const token = String(body?.token ?? "").trim();
         const name = slug(String(body?.name ?? "") || repo.split("/")[1] || "repo").slice(0, 30);
-        if (!REPO_NAME.test(repo)) throw new CodeTaskError("Use the repository as owner/name, e.g. nadeem/owlbot.");
+        if (!REPO_NAME.test(repo)) throw new CodeTaskError("Use the repository as owner/name, e.g. nadeem/gluon.");
         if (!token) throw new CodeTaskError("Paste a GitHub token that can push to this repository and open pull requests (a fine-grained token with Contents and Pull requests: read and write).");
         if ((await this.deps.repo.repos(userId)).some((r) => r.name === name)) throw new CodeTaskError(`You already have a repository called "${name}". Pick another short name.`);
         const info = await this.deps.github.repoInfo(repo, token);
@@ -155,7 +155,7 @@ export class CodeTaskService {
         const prompt = String(body.prompt ?? "").trim().slice(0, MAX_PROMPT);
         if (!prompt) throw new CodeTaskError("Say what to do, e.g. \"add CSV export to the reports page\".");
         const repos = await this.deps.repo.repos(userId);
-        if (!repos.length) throw new CodeTaskError("Connect a GitHub repository first: Owl Bot → Code tasks.");
+        if (!repos.length) throw new CodeTaskError("Connect a GitHub repository first: Gluon → Code tasks.");
         const want = body.repo?.trim().toLowerCase();
         const repo = want ? repos.find((r) => r.id === body.repo || r.name === want || r.repo.toLowerCase() === want) : repos.length === 1 ? repos[0] : null;
         if (!repo) throw new CodeTaskError(want ? `No repository "${body.repo}". Yours: ${repos.map((r) => r.name).join(", ")}.` : `Which repository? Start with its name, e.g. "${repos[0].name}: ${short(prompt, 30)}". Yours: ${repos.map((r) => r.name).join(", ")}.`);
@@ -232,7 +232,7 @@ export class CodeTaskService {
         const token = decryptSecret(repo.token_enc);
         const env = taskEnv(home);
         const commands = this.deps.commands !== false;
-        const branch = `owlbot/task-${task.number}-${slug(task.prompt)}`;
+        const branch = `gluon/task-${task.number}-${slug(task.prompt)}`;
         const say = (text: string) => Promise.resolve(this.deps.notify?.(task.user_id, text)).catch(() => {});
         try {
             await this.deps.repo.update(task.id, { status: "running", branch });
@@ -266,14 +266,14 @@ export class CodeTaskService {
                 return;
             }
             await git(["add", "-A"], { cwd: dir, env, signal });
-            await git(["-c", "user.name=Owl Bot", "-c", "user.email=owlbot@users.noreply.github.com", "commit", "-m", `Owl Bot: ${short(task.prompt, 60)}`, "-m", `Task #${task.number} from Owl Bot.`], { cwd: dir, env, signal });
+            await git(["-c", "user.name=Gluon", "-c", "user.email=gluon@users.noreply.github.com", "commit", "-m", `Gluon: ${short(task.prompt, 60)}`, "-m", `Task #${task.number} from Gluon.`], { cwd: dir, env, signal });
             const stat = (await git(["diff", "--stat", "HEAD~1", "HEAD"], { cwd: dir, env, signal })).trim();
             await git(["push", "origin", branch], { cwd: dir, token, env, signal });
             const pr = await this.deps.github.createPr(repo.repo, token, {
-                title: `Owl Bot: ${short(task.prompt, 70)}`,
+                title: `Gluon: ${short(task.prompt, 70)}`,
                 head: branch,
                 base: repo.default_branch,
-                body: `${summary}\n\n---\n*Task #${task.number} from Owl Bot:* ${task.prompt}\n\n\`\`\`\n${stat.slice(0, 3_000)}\n\`\`\``,
+                body: `${summary}\n\n---\n*Task #${task.number} from Gluon:* ${task.prompt}\n\n\`\`\`\n${stat.slice(0, 3_000)}\n\`\`\``,
             });
             await this.deps.repo.update(task.id, { status: "pr_open", pr_number: pr.number, pr_url: pr.url, summary, diff_stat: stat.slice(0, 4_000) });
             const files = stat.split("\n").pop() ?? "";
@@ -306,7 +306,7 @@ export class CodeTaskService {
         try {
             switch (cmd) {
                 case "/code": {
-                    if (!arg) return "Send **/code** followed by what to do, e.g. /code add CSV export to the reports page. With several repositories, start with its name: /code owlbot: fix the login bug.";
+                    if (!arg) return "Send **/code** followed by what to do, e.g. /code add CSV export to the reports page. With several repositories, start with its name: /code gluon: fix the login bug.";
                     const m = /^([A-Za-z0-9_.\/-]+):\s+([\s\S]+)$/.exec(arg);
                     const repos = await this.deps.repo.repos(userId);
                     const named = m && repos.some((r) => r.name === m[1].toLowerCase() || r.repo.toLowerCase() === m[1].toLowerCase());
@@ -317,7 +317,7 @@ export class CodeTaskService {
                     const repos = await this.listRepos(userId);
                     return repos.length
                         ? `📁 **Your repositories**\n${repos.map((r) => `• ${r.name} — ${r.repo} (${r.default_branch})`).join("\n")}`
-                        : "No repositories connected. In Owl Bot → **Code tasks**, connect a GitHub repository.";
+                        : "No repositories connected. In Gluon → **Code tasks**, connect a GitHub repository.";
                 }
                 case "/tasks": {
                     const tasks = (await this.list(userId)).slice(0, 8);

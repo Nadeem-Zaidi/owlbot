@@ -1,9 +1,9 @@
-# Owl Bot — backend
+# Gluon — backend
 
-Node.js + TypeScript API for Owl Bot: chat with ChatGPT or Claude over your own
+Node.js + TypeScript API for Gluon: chat with ChatGPT or Claude over your own
 documents (RAG), from the web app or WhatsApp.
 
-Frontend: `../../javascript_prac/owlbot_frontend`
+Frontend: `../../javascript_prac/gluon_frontend`
 
 ## Run it
 
@@ -14,7 +14,7 @@ npm run dev               # http://localhost:3000, restarts on change
 ```
 
 Needs PostgreSQL with the `pgvector` extension and the Python gRPC service
-(`python_prac/owlbot`) for file conversion and code functions. Tables are created by
+(`python_prac/gluon`) for file conversion and code functions. Tables are created by
 migrations on startup. Uploads also need the gRPC Markdown converter running
 at `GRPC_SERVER_ADDRESS`, and Firebase Admin credentials at
 `src/authentication/serviceAccountKey.json` (never commit that file).
@@ -105,11 +105,11 @@ WhatsApp ──────▶ channel ──▶ WhatsApp bridge ─┘         
   them. It proposes the change only if more tests pass and none regress. The
   owner approves, rejects or undoes it; nothing changes without approval.
 - **Coding tasks** (`core/code_tasks/`, the Code tasks page, `/code` in
-  WhatsApp/Telegram): the owlbot-code tools run on this server against a
-  fresh clone. The agent works on `owlbot/task-N-…`, the branch is pushed and
+  WhatsApp/Telegram): the gluon-code tools run on this server against a
+  fresh clone. The agent works on `gluon/task-N-…`, the branch is pushed and
   a PR opened, and the user gets `/diff`, `/merge` (squash) and `/close`. Only
   `OWNER_EMAILS` can connect a repository (token encrypted). Commands are
-  limited to build/test ones (plus the repo's `.owlbot/settings.json`) and
+  limited to build/test ones (plus the repo's `.gluon/settings.json`) and
   run with no server secrets in their environment; `CODE_TASKS_COMMANDS=off`
   allows editing only. `CODE_TASKS_DIR` sets where clones go. The tools
   are copied from the SDK: edit `sdk/typescript/src/code/`, then run

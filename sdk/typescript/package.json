@@ -1,14 +1,14 @@
 {
-  "name": "owlbot-sdk",
+  "name": "gluon-sdk",
   "version": "0.1.0",
-  "description": "Call your Owl Bot models and agents from any JavaScript or TypeScript code \u2014 plus owlbot-code, a coding agent for your terminal.",
+  "description": "Call your Gluon models and agents from any JavaScript or TypeScript code \u2014 plus gluon-code, a coding agent for your terminal.",
   "license": "UNLICENSED",
   "private": true,
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/esm/index.d.ts",
   "bin": {
-    "owlbot-code": "./dist/cjs/code/cli.js"
+    "gluon-code": "./dist/cjs/code/cli.js"
   },
   "exports": {
     ".": {

@@ -298,7 +298,7 @@ export class AgentService {
         const draftTools = BUILTIN_TOOLS.filter((t) => !("desktopOnly" in t));
         const toolList = draftTools.map((t) => `- ${t.id}: ${t.description}`).join("\n");
         const system =
-            "You design AI agents for a chat app called Owl Bot. From the user's description, produce a ready-to-use agent configuration.\n" +
+            "You design AI agents for a chat app called Gluon. From the user's description, produce a ready-to-use agent configuration.\n" +
             "- name: short and specific (2-4 words).\n- icon: a single emoji that fits.\n- description: one sentence shown on the agent's card.\n" +
             "- instructions: the agent's system prompt in second person (\"You are…\"). Cover its role, how it should answer (tone, format, length), " +
             "what to do when information is missing, and any boundaries. Be specific to the description; 120-300 words.\n" +
@@ -718,7 +718,7 @@ export class AgentService {
             .map((f) => `## Instruction file: ${f.name}\n\n${f.content.trim()}`);
 
         const systemPrompt = [
-            `You are "${agent.name}", a custom assistant in Owl Bot.`,
+            `You are "${agent.name}", a custom assistant in Gluon.`,
             agent.instructions,
             ...files,
             agent.document_keys.length ? `You can only use these documents from the knowledge base: ${docNames.join(", ")}.` : "",
