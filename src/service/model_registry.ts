@@ -122,7 +122,9 @@ export class ModelRegistry {
 
     constructor(private deps: Deps) {}
 
-    get defaultProvider(): string { return this.deps.defaultProvider; }
+    get defaultProvider(): string { 
+        return this.deps.defaultProvider; 
+    }
 
     // The server's own providers (no user context) — used where BYOK can't apply.
     platformProvider(id?: string | null): ILLM {
@@ -181,6 +183,7 @@ export class ModelRegistry {
 
     // One provider exactly as named; null when it can't be used (non-strict).
     private async resolveExact(userId: string, providerId: string, model: string | null | undefined, strict: boolean): Promise<Resolved | null> {
+        // this is for the BYOK models
         if (providerId.startsWith(KEY_PREFIX)) {
             const key:LLMKeyRow | null = await this.deps.repo.get(userId, providerId.slice(KEY_PREFIX.length));
             if (key && usable(key)) {

@@ -5,9 +5,9 @@
     --muted: #6b6b78;
     --line: #e6e6ee;
     --field: #fbfbfd;
-    --brand: #2563eb;
-    --brand-grad: linear-gradient(135deg, #2ee6c5 0%, #22a7e8 50%, #2563eb 100%);
-    --brand-soft: rgba(37, 99, 235, .12);
+    --brand: #3b82f6;
+    --brand-grad: linear-gradient(135deg, #7c6cf6 0%, #3b82f6 50%, #22d3ee 100%);
+    --brand-soft: rgba(59, 130, 246, .12);
     --bad: #c2373a;
     --bad-soft: rgba(220, 60, 60, .08);
     --good: #1f8a50;
@@ -202,10 +202,11 @@ label small { font-weight: 400; }
     background: var(--card); color: var(--ink); font: inherit; cursor: pointer;
 }
 
-/* the Gluon mark: a pulse of light runs along the line into the node */
+/* the Gluon mark: a pulse of light runs around the bonds; each node lights up as it passes */
 .gluon { overflow: visible; }
-.gluon--flow .gluon__pulse { stroke-opacity: .9; animation: gluon-pulse 1.4s cubic-bezier(.45, 0, .55, 1) infinite; }
-.gluon--flow .gluon__glow { transform-box: fill-box; transform-origin: center; animation: gluon-core 1.4s ease-in-out infinite; }
-@keyframes gluon-pulse { from { stroke-dashoffset: 10; } to { stroke-dashoffset: -90; } }
-@keyframes gluon-core { 0%, 100% { transform: scale(.85); opacity: .75; } 70% { transform: scale(1.15); opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .gluon--flow .gluon__pulse { animation: none; stroke-opacity: 0; } .gluon--flow .gluon__glow { animation: none; } }
+.gluon--flow .gluon__pulse { stroke-opacity: .95; animation: gluon-pulse 1.6s linear infinite; }
+.gluon--flow .gluon__node { transform-box: fill-box; transform-origin: center; animation: gluon-node 1.6s ease-out infinite; }
+.gluon--flow .gluon__n1 { animation-delay: -0.26s; } .gluon--flow .gluon__n2 { animation-delay: -1.32s; } .gluon--flow .gluon__n3 { animation-delay: -0.79s; }
+@keyframes gluon-pulse { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -100; } }
+@keyframes gluon-node { 0%, 30%, 100% { transform: scale(1); } 10% { transform: scale(1.28); } }
+@media (prefers-reduced-motion: reduce) { .gluon--flow .gluon__pulse { animation: none; stroke-opacity: 0; } .gluon--flow .gluon__node { animation: none; } }

@@ -1,5 +1,6 @@
 {
   "allow": [
-    "node -r ts-node/register/transpile-only --test tests/runtime/session_lanes.test.ts"
+    "node -r ts-node/register/transpile-only --test tests/runtime/session_lanes.test.ts",
+    "npx tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext nadeem_test/agenttest.ts"
   ]
 }

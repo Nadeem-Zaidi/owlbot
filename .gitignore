@@ -39,3 +39,6 @@ serviceAccountKey.json
 
 # Database dumps made on the server (deploy/ec2/backup.sh)
 deploy/ec2/backups/
+
+# Local scratch/practice folder (not part of the project)
+nadeem_test/
